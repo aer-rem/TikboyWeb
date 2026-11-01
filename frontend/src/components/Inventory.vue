@@ -20,8 +20,14 @@
         <section v-if="showAdd" class="add-panel">
           <div class="add-panel-header">
             <div>
-              <h3>Add Stock</h3>
-              <p>Select an existing product variant to restock, or create a new product.</p>
+              <h3>{{ stockMode === 'reduce' ? 'Reduce Stock' : 'Add Stock' }}</h3>
+              <p>
+                {{
+                  stockMode === 'reduce'
+                    ? 'Select a product variant and enter the quantity to remove.'
+                    : 'Select an existing product variant to restock, or create a new product.'
+                }}
+              </p>
             </div>
             <button class="close-button" aria-label="Close add stock form" @click="showAdd = false">
               <v-icon icon="mdi-close" />
@@ -74,9 +80,17 @@
               :disabled="saving"
             />
 
-            <v-btn color="primary" variant="flat" :loading="saving" @click="saveStock">
-              <v-icon icon="mdi-content-save" start />
-              Add Stock
+            <v-btn
+              color="primary"
+              variant="flat"
+              :loading="saving"
+              @click="saveStock"
+            >
+              <v-icon
+                :icon="stockMode === 'reduce' ? 'mdi-minus' : 'mdi-content-save'"
+                start
+              />
+              {{ stockMode === 'reduce' ? 'Reduce Stock' : 'Add Stock' }}
             </v-btn>
           </div>
         </section>
@@ -149,11 +163,12 @@
               </td>
               <td>
                 <div v-if="!group.hasVariants" class="row-actions">
-                  <button class="icon-button edit-btn" aria-label="Edit product" title="Edit" @click.stop="openEdit(group.items[0])">
-                    <v-icon icon="mdi-pencil" />
-                  </button>
-                  <button class="icon-button restock-btn" aria-label="Restock product" title="Restock" @click.stop="openRestock(group.items[0])">
-                    <v-icon icon="mdi-plus" />
+                  <button
+                    class="edit-pill"
+                    aria-label="Edit product"
+                    @click.stop="openEdit(group.items[0])"
+                  >
+                    Edit
                   </button>
                 </div>
               </td>
@@ -177,11 +192,12 @@
                 </td>
                 <td>
                   <div class="row-actions">
-                    <button class="icon-button edit-btn" aria-label="Edit product variant" title="Edit" @click="openEdit(item)">
-                      <v-icon icon="mdi-pencil" />
-                    </button>
-                    <button class="icon-button restock-btn" aria-label="Restock product variant" title="Restock" @click="openRestock(item)">
-                      <v-icon icon="mdi-plus" />
+                    <button
+                      class="edit-pill"
+                      aria-label="Edit product variant"
+                      @click="openEdit(item)"
+                    >
+                      Edit
                     </button>
                   </div>
                 </td>
@@ -192,19 +208,20 @@
       </div>
     </article>
 
-    <v-dialog v-model="showEdit" max-width="480">
-      <v-card class="dialog">
-        <v-card-title>Edit Product</v-card-title>
-        <v-card-text>
-          <p class="edit-product-name">{{ editForm.name }}</p>
+    <!-- EDIT PRODUCT -->
+    <v-dialog v-model="showEdit" max-width="450">
+      <v-card class="edit-dialog" theme="light">
+        <div class="dialog-header">Edit Product: {{ editLabel }}</div>
 
+        <div class="dialog-body">
           <v-file-input
             v-model="editForm.imageFile"
-            label="Product Image"
+            label="Add Image"
             accept="image/png,image/jpeg,image/webp"
-            prepend-icon="mdi-image-outline"
+            prepend-icon=""
             variant="outlined"
-            show-size
+            density="comfortable"
+            hide-details
             :disabled="saving"
             @update:model-value="previewSelectedImage"
           />
@@ -213,28 +230,132 @@
             <img :src="imagePreviewUrl" alt="Selected product preview" />
           </div>
 
-          <v-btn
+          <button
             v-if="editForm.image || imagePreviewUrl"
-            class="remove-image-button"
-            color="error"
-            variant="outlined"
+            class="remove-image-link"
+            type="button"
             :disabled="saving"
             @click="removeProductImage(getCurrentEditProduct()!)"
           >
-            <v-icon icon="mdi-trash-can-outline" start />
             Remove Image
-          </v-btn>          
+          </button>
 
-          <v-text-field v-model="editForm.category" label="Category" placeholder="Example: Regular, Spicy, Sweet" variant="outlined" :disabled="saving" />
-          <v-text-field v-model="editForm.size" label="Size" placeholder="Example: Big or Small" variant="outlined" :disabled="saving" />
-          <v-textarea v-model="editForm.description" label="Description" placeholder="Describe the product" variant="outlined" rows="3" :disabled="saving" />
-          <v-text-field v-model="editForm.price" label="Price" type="number" prefix="₱" step="0.01" min="0" variant="outlined" :disabled="saving" />
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn :disabled="saving" @click="closeEdit">Cancel</v-btn>
-          <v-btn color="primary" variant="flat" :loading="saving" @click="saveEdit">Save Changes</v-btn>
-        </v-card-actions>
+          <v-text-field
+            v-model="editForm.category"
+            label="Category"
+            variant="outlined"
+            density="comfortable"
+            hide-details
+            :disabled="saving"
+          />
+
+          <v-text-field
+            v-model="editForm.size"
+            label="Size"
+            variant="outlined"
+            density="comfortable"
+            hide-details
+            :disabled="saving"
+          />
+
+          <v-textarea
+            v-model="editForm.description"
+            label="Description"
+            variant="outlined"
+            rows="4"
+            hide-details
+            :disabled="saving"
+          />
+
+          <v-text-field
+            v-model="editForm.price"
+            label="Price"
+            type="number"
+            step="0.01"
+            min="0"
+            variant="outlined"
+            density="comfortable"
+            hide-details
+            :disabled="saving"
+          />
+
+          <div class="stock-row">
+            <div class="stock-box">
+              <span>Current Stock:</span>
+              <input
+                v-model.number="editForm.stock"
+                type="number"
+                min="0"
+                :disabled="saving"
+              />
+            </div>
+
+            <button
+              class="stock-btn"
+              type="button"
+              aria-label="Decrease stock"
+              :disabled="saving"
+              @click="changeEditStock(-1)"
+            >
+              -
+            </button>
+            <button
+              class="stock-btn"
+              type="button"
+              aria-label="Increase stock"
+              :disabled="saving"
+              @click="changeEditStock(1)"
+            >
+              +
+            </button>
+          </div>
+
+          <div class="dialog-actions">
+            <button class="red-btn" type="button" :disabled="saving" @click="closeEdit">
+              Cancel
+            </button>
+            <button class="red-btn" type="button" :disabled="saving" @click="saveEdit">
+              {{ saving ? 'Saving...' : 'Save Changes' }}
+            </button>
+          </div>
+
+          <button
+            class="red-btn full-width"
+            type="button"
+            :disabled="saving"
+            @click="openDelete"
+          >
+            Delete Product
+          </button>
+        </div>
+      </v-card>
+    </v-dialog>
+
+    <!-- DELETE CONFIRMATION -->
+    <v-dialog v-model="showDelete" max-width="420">
+      <v-card class="edit-dialog">
+        <div class="dialog-header">Delete Product: {{ editLabel }}?</div>
+
+        <div class="dialog-body delete-body">
+          <div class="dialog-actions">
+            <button
+              class="red-btn"
+              type="button"
+              :disabled="deleting"
+              @click="confirmDelete"
+            >
+              {{ deleting ? 'Deleting...' : 'Yes' }}
+            </button>
+            <button
+              class="red-btn"
+              type="button"
+              :disabled="deleting"
+              @click="cancelDelete"
+            >
+              No
+            </button>
+          </div>
+        </div>
       </v-card>
     </v-dialog>
   </section>
@@ -273,7 +394,7 @@ type SupabaseProduct = {
 }
 
 const emit = defineEmits<{ notice: [message: string] }>()
-
+const stockMode = ref<'add' | 'reduce'>('add')
 const LOW_STOCK_THRESHOLD = 30
 const IMAGE_BUCKET = 'product-images'
 const LONGGANISA_PRODUCT = 'Tikboy Longganisa'
@@ -305,6 +426,8 @@ const loading = ref(false)
 const saving = ref(false)
 const showAdd = ref(false)
 const showEdit = ref(false)
+const showDelete = ref(false)
+const deleting = ref(false)
 const restockTarget = ref<string | null>(null)
 const restockVariant = ref<string | null>(null)
 const restockProductId = ref<string | null>(null)
@@ -319,11 +442,19 @@ const editForm = ref({
   size: '',
   description: '',
   price: '',
+  stock: 0,
   image: null as string | null,
   imageFile: null as File | File[] | null,
 })
 
 const isAddingNewProduct = computed(() => restockTarget.value === ADD_NEW_PRODUCT)
+
+const editLabel = computed(() => {
+  const product = inventory.value.find((p) => p.id === editForm.value.id)
+  return product
+    ? formatProductLabel(product.name, product.category, product.size)
+    : editForm.value.name
+})
 
 const groupedInventory = computed(() => {
   const groups = new Map<string, ProductRow[]>()
@@ -390,6 +521,7 @@ function toggleProductGroup(key: string) {
 }
 
 function resetAddForm() {
+  stockMode.value = 'add'
   restockProductId.value = null
   restockTarget.value = null
   restockVariant.value = null
@@ -508,27 +640,6 @@ async function findProductInDatabase(name: string, category: string, size: strin
   return data ? mapProduct(data as SupabaseProduct) : null
 }
 
-function openRestock(item: ProductRow) {
-  restockProductId.value = item.id
-
-  restockTarget.value = item.name
-  restockQty.value = '1'
-  newProductName.value = ''
-
-  if (normalizeText(item.name) === normalizeText(LONGGANISA_PRODUCT)) {
-    restockVariant.value =
-      item.category && item.size
-        ? `${item.category} – ${item.size}`
-        : null
-  } else if (normalizeText(item.name) === normalizeText(EMBUTIDO_PRODUCT)) {
-    restockVariant.value = item.size || null
-  } else {
-    restockVariant.value = null
-  }
-
-  showAdd.value = true
-}
-
 async function saveStock() {
   if (!restockTarget.value) {
     emit('notice', 'Select a product to add.')
@@ -576,7 +687,28 @@ async function saveStock() {
         throw new Error('The selected product could not be found.')
       }
 
-      const newStock = existing.stock + qty
+      if (stockMode.value === 'reduce' && qty > existing.stock) {
+        emit(
+          'notice',
+          stockMode.value === 'reduce'
+            ? `Reduced ${formatProductLabel(
+                existing.name,
+                existing.category,
+                existing.size,
+              )} (-${qty}).`
+            : `Restocked ${formatProductLabel(
+                existing.name,
+                existing.category,
+                existing.size,
+              )} (+${qty}).`,
+        )
+        return
+      }
+
+      const newStock =
+        stockMode.value === 'reduce'
+          ? existing.stock - qty
+          : existing.stock + qty
 
       const { error } = await supabase
         .from('products')
@@ -751,6 +883,7 @@ function openEdit(item: ProductRow) {
     size: item.size,
     description: item.description,
     price: String(item.price),
+    stock: item.stock,
     image: item.image,
     imageFile: null,
   }
@@ -761,6 +894,59 @@ function openEdit(item: ProductRow) {
 function closeEdit() {
   clearImagePreview()
   showEdit.value = false
+}
+
+function changeEditStock(delta: number) {
+  const current = Math.floor(Number(editForm.value.stock)) || 0
+  editForm.value.stock = Math.max(0, current + delta)
+}
+
+function openDelete() {
+  showEdit.value = false
+  showDelete.value = true
+}
+
+function cancelDelete() {
+  showDelete.value = false
+  showEdit.value = true
+}
+
+async function confirmDelete() {
+  const item = getCurrentEditProduct()
+
+  if (!item) {
+    emit('notice', 'Product not found.')
+    showDelete.value = false
+    return
+  }
+
+  deleting.value = true
+
+  try {
+    // Remove any uploaded images for this product first
+    const { data: files } = await supabase.storage.from(IMAGE_BUCKET).list(item.id)
+    const paths = (files || []).map((file) => `${item.id}/${file.name}`)
+
+    if (paths.length) {
+      await supabase.storage.from(IMAGE_BUCKET).remove(paths)
+    }
+
+    const { error } = await supabase.from('products').delete().eq('id', item.id)
+    if (error) throw error
+
+    await loadInventory()
+    showDelete.value = false
+    closeEdit()
+    emit('notice', `Deleted ${formatProductLabel(item.name, item.category, item.size)}.`)
+  } catch (error: unknown) {
+    console.error('Delete product failed:', error)
+    emit(
+      'notice',
+      (error as { message?: string })?.message ?? 'Could not delete the product.',
+    )
+  } finally {
+    deleting.value = false
+  }
 }
 
 async function saveEdit() {
@@ -784,6 +970,7 @@ async function saveEdit() {
         size: editForm.value.size.trim() || null,
         description: editForm.value.description,
         price: Number(editForm.value.price) || 0,
+        stock: Math.max(0, Math.floor(Number(editForm.value.stock)) || 0),
         image: imageUrl,
       })
       .eq('id', item.id)
@@ -794,7 +981,7 @@ async function saveEdit() {
     closeEdit()
     emit('notice', `Updated ${item.name}.`)
   } catch (error: unknown) {
-    emit('notice', error instanceof Error ? error.message : 'Something went wrong while saving.')
+    emit('notice', (error as { message?: string })?.message ?? 'Something went wrong while saving.')
   } finally {
     saving.value = false
   }
@@ -807,6 +994,11 @@ onMounted(loadInventory)
 /* Page */
 .inventory-page {
   padding: 40px 36px;
+}
+
+.out-of-stock {
+  background: #ffe3e3;
+  color: #d92e40;
 }
 
 /* Summary cards */
@@ -940,11 +1132,11 @@ table {
   table-layout: fixed;
 }
 
-.col-product { width: 48%; }
+.col-product { width: 46%; }
 .col-stock,
 .col-sold { width: 12%; }
 .col-status { width: 16%; }
-.col-actions { width: 12%; }
+.col-actions { width: 14%; }
 
 th {
   height: 52px;
@@ -1106,36 +1298,69 @@ em {
   gap: 8px;
 }
 
-.icon-button {
-  display: grid;
-  place-items: center;
-  width: 36px;
+.edit-pill {
+  min-width: 70px;
   height: 36px;
-  padding: 0;
-  border: 1px solid #d0d9e4;
-  border-radius: 10px;
-  background: #fff;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: #d42e40;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
   cursor: pointer;
 }
 
-.edit-btn { color: #355173; }
-.edit-btn:hover { background: #f2f4f7; }
-.restock-btn { border-color: #f3c9ce; color: #d92e40; }
-.restock-btn:hover { background: #fdebed; border-color: #d92e40; }
+.edit-pill:hover { background: #bd2636; }
 
-/* Dialog */
-.dialog { border-radius: 16px; }
-.edit-product-name {
-  margin: 0 0 20px;
-  color: #071d3c;
-  font-size: 18px;
-  font-weight: 700;
+/* Dialogs */
+.edit-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+  border-radius: 20px;
 }
 
+.dialog-header {
+  flex-shrink: 0;
+  padding: 18px 20px;
+  background: #d9323f;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.dialog-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.delete-body { padding-top: 14px; }
+
+/* Red outlines on Vuetify fields */
+:deep(.edit-dialog .v-field__outline) {
+  --v-field-border-opacity: 1;
+  color: #d42e40;
+}
+
+:deep(.edit-dialog .v-field__input),
+:deep(.edit-dialog .v-label) {
+  font-weight: 600;
+}
+
+:deep(.edit-dialog .v-label) { color: #8a8a8a; }
+
+/* Image preview */
 .image-preview {
   width: 100%;
-  height: 180px;
-  margin: -4px 0 20px;
+  height: 160px;
   overflow: hidden;
   border: 1px solid #e0e5ec;
   border-radius: 12px;
@@ -1148,9 +1373,92 @@ em {
   object-fit: contain;
 }
 
-.remove-image-button {
-  margin-top: -8px;
-  margin-bottom: 20px;
+.remove-image-link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #d42e40;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Current stock row */
+.stock-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.stock-box {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid #d42e40;
+  border-radius: 8px;
+  color: #000;
+  font-weight: 700;
+}
+
+.stock-box input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #000;
+  font: inherit;
+}
+
+.stock-btn {
+  width: 55px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: #d42e40;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* Buttons */
+.dialog-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.red-btn {
+  flex: 1;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: #d42e40;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.red-btn.full-width {
+  flex: none;
+  width: 100%;
+  height: 34px;
+}
+
+.red-btn:hover,
+.stock-btn:hover { background: #bd2636; }
+
+.red-btn:disabled,
+.stock-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 @media (max-width: 960px) {

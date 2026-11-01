@@ -110,7 +110,7 @@ type OrderRow = {
   total: number | string | null
   status: string | null
   address: string | null
-  items?: unknown[] | null
+  items?: unknown
   date_created: string | null
 }
 
@@ -118,6 +118,7 @@ type OrderItem = {
   id: string
   name: string
   quantity: number
+  price: number
 }
 
 type Order = {
@@ -190,12 +191,40 @@ function statusIcon(status: string) {
   )[status] ?? 'mdi-circle-outline'
 }
 
+// The items column stores JSON like:
+// [{ "price": 170, "quantity": 1, "product_name": "Tikboy Longganisa [Regular, Big]" }]
+function normalizeItems(raw: unknown, orderId: string): OrderItem[] {
+  let list: unknown = raw
+
+  // If Supabase returns the JSON as text, parse it first
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list)
+    } catch {
+      list = []
+    }
+  }
+
+  if (!Array.isArray(list)) return []
+
+  return list.map((entry, index) => {
+    const item = (entry ?? {}) as Record<string, unknown>
+
+    return {
+      id: `${orderId}-${index}`,
+      name: String(item.product_name ?? item.name ?? 'Unknown product'),
+      quantity: Number(item.quantity) || 1,
+      price: Number(item.price) || 0,
+    }
+  })
+}
+
 function mapOrder(row: OrderRow): Order {
   const orderNumber = row.id.slice(0, 8).toUpperCase()
   const date = row.date_created ? new Date(row.date_created).toLocaleDateString() : ''
   const status = (row.status || 'pending').toLowerCase()
-  const items = (Array.isArray(row.items) ? row.items : []) as OrderItem[]
-  const customerName = items[0]?.name ? items[0].name.split(' ')[0] : 'Customer'
+  const items = normalizeItems(row.items, row.id)
+  const customerName = 'Customer'
   const initial = customerName.charAt(0).toUpperCase()
 
   return {
@@ -216,10 +245,9 @@ async function loadOrders() {
   loading.value = true
 
   try {
-    // Try without the jsonb 'items' column
     const { data, error } = await supabase
       .from('orders')
-      .select('id, total, status, address, date_created')
+      .select('id, total, status, address, items, date_created')
       .order('date_created', { ascending: false })
 
     if (error) {
@@ -227,17 +255,76 @@ async function loadOrders() {
       throw error
     }
 
-    // Map with empty items for now
-    orders.value = ((data || []) as OrderRow[]).map((row) =>
-      mapOrder({ ...row, items: [] }),
-    )
+    orders.value = ((data || []) as OrderRow[]).map(mapOrder)
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Could not load orders.'
+    const message =
+      (error as { message?: string })?.message ?? 'Could not load orders.'
     console.error('Load orders failed:', error)
     emit('notice', message)
   } finally {
     loading.value = false
   }
+}
+
+type ProductLookup = {
+  id: string
+  name: string
+  category: string | null
+  size: string | null
+  sold: number | null
+}
+
+function normalizeText(value: string | null | undefined) {
+  return (value || '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+// Builds the same label the storefront saves in orders.items,
+// e.g. "Tikboy Longganisa [Regular, Big]"
+function productOrderLabel(product: ProductLookup) {
+  const variant = [product.category, product.size]
+    .map((part) => (part || '').trim())
+    .filter(Boolean)
+    .join(', ')
+
+  return variant ? `${product.name} [${variant}]` : product.name
+}
+
+// Adds the delivered quantities to products.sold
+async function addToSold(order: Order) {
+  const { data, error } = await supabase
+    .from('products')
+    .select('id, name, category, size, sold')
+
+  if (error) throw error
+
+  const products = (data || []) as ProductLookup[]
+  const soldToAdd = new Map<string, number>()
+  const unmatched: string[] = []
+
+  for (const item of order.items) {
+    const match = products.find(
+      (product) => normalizeText(productOrderLabel(product)) === normalizeText(item.name),
+    )
+
+    if (!match) {
+      unmatched.push(item.name)
+      continue
+    }
+
+    soldToAdd.set(match.id, (soldToAdd.get(match.id) || 0) + item.quantity)
+  }
+
+  for (const [productId, quantity] of soldToAdd) {
+    const product = products.find((p) => p.id === productId)!
+    const { error: updateError } = await supabase
+      .from('products')
+      .update({ sold: (Number(product.sold) || 0) + quantity })
+      .eq('id', productId)
+
+    if (updateError) throw updateError
+  }
+
+  return unmatched
 }
 
 async function markDelivered(order: Order) {
@@ -246,15 +333,50 @@ async function markDelivered(order: Order) {
   loading.value = true
 
   try {
-    const { error } = await supabase.from('orders').update({ status: 'delivered' }).eq('id', order.id)
+    // Only update if it is not already delivered, so sold is never counted twice
+    const { data: updated, error } = await supabase
+      .from('orders')
+      .update({ status: 'delivered' })
+      .eq('id', order.id)
+      .neq('status', 'delivered')
+      .select('id')
+
     if (error) throw error
 
     const target = orders.value.find((o) => o.id === order.id)
     if (target) target.status = 'delivered'
 
-    emit('notice', `Order ${order.orderNumber} marked as delivered.`)
+    if (!updated || updated.length === 0) {
+      emit('notice', `Order ${order.orderNumber} was already delivered.`)
+      return
+    }
+
+    let unmatched: string[] = []
+
+    try {
+      unmatched = await addToSold(order)
+    } catch (soldError: unknown) {
+      console.error('Updating sold failed:', soldError)
+      emit(
+        'notice',
+        `Order ${order.orderNumber} was delivered, but the Sold count could not be updated: ${
+          (soldError as { message?: string })?.message ?? 'unknown error'
+        }`,
+      )
+      return
+    }
+
+    emit(
+      'notice',
+      unmatched.length
+        ? `Order ${order.orderNumber} delivered. No matching product found for: ${unmatched.join(', ')}`
+        : `Order ${order.orderNumber} marked as delivered.`,
+    )
   } catch (error: unknown) {
-    emit('notice', error instanceof Error ? error.message : 'Could not update order status.')
+    emit(
+      'notice',
+      (error as { message?: string })?.message ?? 'Could not update order status.',
+    )
   } finally {
     loading.value = false
   }
