@@ -1,10 +1,43 @@
 <template>
   <section class="orders-page">
     <div class="order-toolbar">
-      <button :class="{ selected: deliveredOnly }" @click="deliveredOnly = !deliveredOnly">
-        <v-icon icon="mdi-filter-outline" />
-        Filter
-      </button>
+      <v-menu v-model="showFilter" :close-on-content-click="false" location="bottom start" offset="8">
+        <template #activator="{ props: menuProps }">
+          <button v-bind="menuProps" :class="{ selected: filterActive }">
+            <v-icon icon="mdi-filter-outline" />
+            Filter
+            <v-icon :icon="showFilter ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
+          </button>
+        </template>
+
+        <div class="filter-menu">
+          <p class="filter-label">Status</p>
+          <button
+            v-for="option in statusOptions"
+            :key="option.value"
+            type="button"
+            :class="['filter-option', { active: statusFilter === option.value }]"
+            @click="statusFilter = option.value"
+          >
+            {{ option.label }}
+            <v-icon v-if="statusFilter === option.value" icon="mdi-check" size="18" />
+          </button>
+
+          <p class="filter-label">Sort by date</p>
+          <button
+            v-for="option in sortOptions"
+            :key="option.value"
+            type="button"
+            :class="['filter-option', { active: sortOrder === option.value }]"
+            @click="sortOrder = option.value"
+          >
+            {{ option.label }}
+            <v-icon v-if="sortOrder === option.value" icon="mdi-check" size="18" />
+          </button>
+
+          <button type="button" class="filter-reset" @click="resetFilter">Reset filter</button>
+        </div>
+      </v-menu>
       <button @click="showDate = true">
         <v-icon icon="mdi-calendar-blank-outline" />
         Date Range
@@ -67,12 +100,22 @@
                   <v-icon icon="mdi-eye-outline" />
                 </button>
                 <button
-                  v-if="order.status !== 'delivered'"
+                  v-if="order.status === 'confirmed'"
+                  class="check-btn"
                   aria-label="Mark as delivered"
                   title="Mark as delivered"
                   @click="markDelivered(order)"
                 >
                   <v-icon icon="mdi-check-circle-outline" />
+                </button>
+                <button
+                  v-if="order.status === 'delivered'"
+                  class="delete-btn"
+                  aria-label="Delete order"
+                  title="Delete order"
+                  @click="askDelete(order)"
+                >
+                  <v-icon icon="mdi-trash-can-outline" />
                 </button>
               </div>
             </td>
@@ -84,6 +127,18 @@
       </table>
     </div>
 
+    <v-dialog v-model="showDelete" max-width="420" :persistent="deleting">
+      <v-card class="date-dialog">
+        <v-card-title>Delete order {{ deleteTarget?.orderNumber }}?</v-card-title>
+        <v-card-text>This permanently removes the delivered order. It cannot be undone.</v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn :disabled="deleting" @click="showDelete = false">Cancel</v-btn>
+          <v-btn class="red-action" variant="flat" :loading="deleting" @click="confirmDelete">Delete</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <v-dialog v-model="showDate" max-width="420">
       <v-card class="date-dialog">
         <v-card-title>Date Range</v-card-title>
@@ -94,7 +149,7 @@
         <v-card-actions>
           <v-spacer />
           <v-btn :disabled="loading" @click="showDate = false">Cancel</v-btn>
-          <v-btn color="primary" variant="flat" :loading="loading" @click="applyDate">Apply</v-btn>
+          <v-btn class="red-action" variant="flat" :loading="loading" @click="applyDate">Apply</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -125,6 +180,7 @@ type Order = {
   id: string
   orderNumber: string
   date: string
+  createdAt: string
   customerName: string
   email: string | null
   address: string
@@ -139,7 +195,31 @@ const emit = defineEmits<{ notice: [message: string] }>()
 
 const orders = ref<Order[]>([])
 const loading = ref(false)
-const deliveredOnly = ref(false)
+const showFilter = ref(false)
+const statusFilter = ref<'all' | 'undelivered' | 'delivered'>('all')
+const sortOrder = ref<'newest' | 'oldest'>('newest')
+const showDelete = ref(false)
+const deleting = ref(false)
+const deleteTarget = ref<Order | null>(null)
+
+const statusOptions = [
+  { value: 'all', label: 'All' },
+  { value: 'undelivered', label: 'Not delivered' },
+  { value: 'delivered', label: 'Delivered' },
+] as const
+
+const sortOptions = [
+  { value: 'newest', label: 'Newest first' },
+  { value: 'oldest', label: 'Oldest first' },
+] as const
+
+const filterActive = computed(
+  () => statusFilter.value !== 'all' || sortOrder.value !== 'newest',
+)
+function isDeliveredGroup(status: string) {
+  return status === 'delivered' || status === 'confirmed'
+}
+
 const showDate = ref(false)
 const dateFrom = ref('')
 const dateTo = ref('')
@@ -147,19 +227,22 @@ const dateTo = ref('')
 const filteredOrders = computed(() => {
   let list = orders.value
 
-  if (deliveredOnly.value) {
-    list = list.filter((o) => o.status === 'delivered')
+  // "Confirmed" orders are grouped with "Delivered" in this filter
+  if (statusFilter.value === 'delivered') {
+    list = list.filter((o) => isDeliveredGroup(o.status))
+  } else if (statusFilter.value === 'undelivered') {
+    list = list.filter((o) => !isDeliveredGroup(o.status))
   }
 
   if (dateFrom.value) {
     const from = new Date(dateFrom.value)
-    list = list.filter((o) => new Date(o.date) >= from)
+    list = list.filter((o) => new Date(o.createdAt) >= from)
   }
 
   if (dateTo.value) {
     const to = new Date(dateTo.value)
     to.setHours(23, 59, 59, 999)
-    list = list.filter((o) => new Date(o.date) <= to)
+    list = list.filter((o) => new Date(o.createdAt) <= to)
   }
 
   const q = props.search.toLowerCase().trim()
@@ -172,8 +255,54 @@ const filteredOrders = computed(() => {
     )
   }
 
-  return list
+  const direction = sortOrder.value === 'newest' ? -1 : 1
+  return [...list].sort(
+    (a, b) => direction * (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()),
+  )
 })
+
+function resetFilter() {
+  statusFilter.value = 'all'
+  sortOrder.value = 'newest'
+}
+
+function askDelete(order: Order) {
+  deleteTarget.value = order
+  showDelete.value = true
+}
+
+async function confirmDelete() {
+  const order = deleteTarget.value
+  if (!order) return
+
+  deleting.value = true
+
+  try {
+    // Only delivered orders can be deleted
+    const { data, error } = await supabase
+      .from('orders')
+      .delete()
+      .eq('id', order.id)
+      .eq('status', 'delivered')
+      .select('id')
+
+    if (error) throw error
+
+    if (!data || data.length === 0) {
+      emit('notice', 'Could not delete the order. Check the delete permission (policy) on the orders table.')
+      return
+    }
+
+    orders.value = orders.value.filter((o) => o.id !== order.id)
+    showDelete.value = false
+    emit('notice', `Order ${order.orderNumber} deleted.`)
+  } catch (error: unknown) {
+    console.error('Delete order failed:', error)
+    emit('notice', (error as { message?: string })?.message ?? 'Could not delete the order.')
+  } finally {
+    deleting.value = false
+  }
+}
 
 function formatCurrency(value: number | string | null) {
   const num = Number(value) || 0
@@ -184,6 +313,7 @@ function statusIcon(status: string) {
   return (
     {
       delivered: 'mdi-check-circle-outline',
+      confirmed: 'mdi-check-decagram-outline',
       shipped: 'mdi-truck-outline',
       processing: 'mdi-clock-outline',
       pending: 'mdi-alert-outline',
@@ -231,6 +361,7 @@ function mapOrder(row: OrderRow): Order {
     id: row.id,
     orderNumber,
     date,
+    createdAt: row.date_created || '',
     customerName,
     email: null,
     address: row.address || 'No address',
@@ -547,6 +678,12 @@ td small {
   border: 1px solid #a8efca;
 }
 
+.confirmed {
+  background: #f0e2ff;
+  color: #7b2fd0;
+  border: 1px solid #dcc0f8;
+}
+
 .shipped {
   background: #e0edff;
   color: #1459df;
@@ -588,6 +725,89 @@ td small {
   background: #f2f4f7;
 }
 
+.row-actions .check-btn {
+  color: #009a48;
+}
+
+.row-actions .check-btn:hover {
+  border-color: #a8efca;
+  background: #f0fdf5;
+}
+
+.row-actions .delete-btn {
+  color: #d42e40;
+}
+
+.row-actions .delete-btn:hover {
+  border-color: #e999a3;
+  background: #fff5f6;
+}
+
+/* Filter dropdown */
+.filter-menu {
+  min-width: 230px;
+  padding: 14px;
+  border: 1px solid #dfe5ec;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(11, 32, 62, 0.12);
+}
+
+.filter-label {
+  margin: 4px 0 8px;
+  color: #62738d;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.filter-label:not(:first-child) {
+  margin-top: 16px;
+}
+
+.filter-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #0a1830;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-option:hover {
+  background: #f2f4f7;
+}
+
+.filter-option.active {
+  background: #fff5f6;
+  color: #d42e40;
+}
+
+.filter-reset {
+  width: 100%;
+  height: 40px;
+  margin-top: 14px;
+  border: 0;
+  border-radius: 10px;
+  background: #d42e40;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.filter-reset:hover {
+  background: #bd2636;
+}
+
 /* Empty state */
 .empty {
   padding: 40px;
@@ -598,6 +818,11 @@ td small {
 /* Dialog */
 .date-dialog {
   border-radius: 16px;
+}
+
+.red-action {
+  background: #d42e40 !important;
+  color: #fff !important;
 }
 
 /* Responsive */

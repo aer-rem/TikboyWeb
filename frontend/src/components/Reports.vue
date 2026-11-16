@@ -1,47 +1,572 @@
 <template>
   <section class="reports-page">
     <article class="report-controls">
-      <div class="tabs"><button v-for="tab in tabs" :key="tab.label" :class="{ active: activeTab === tab.label }" @click="activeTab = tab.label"><v-icon :icon="tab.icon" /> {{ tab.label }}</button></div>
-      <div class="export-row"><select v-model="period" aria-label="Report period"><option>This Month</option><option>Last 3 Months</option><option>This Year</option></select><button class="pdf" @click="notify('PDF export started')"><v-icon icon="mdi-download" /> Export PDF</button><button @click="notify('CSV export started')"><v-icon icon="mdi-file-document-outline" /> Export CSV</button></div>
+      <div class="tabs"><button v-for="tab in tabs" :key="tab.label" type="button" :class="{ active: activeTab === tab.label }" @click="activeTab = tab.label"><v-icon :icon="tab.icon" /> {{ tab.label }}</button></div>
+      <div class="export-row">
+        <v-menu v-model="showPeriod" location="bottom start" offset="8">
+          <template #activator="{ props: menuProps }">
+            <button v-bind="menuProps" type="button" class="period-button" aria-label="Report period">
+              <v-icon icon="mdi-calendar-blank-outline" />
+              {{ period }}
+              <v-icon :icon="showPeriod ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
+            </button>
+          </template>
+
+          <div class="filter-menu">
+            <p class="filter-label">Period</p>
+            <button
+              v-for="option in periodOptions"
+              :key="option"
+              type="button"
+              :class="['filter-option', { active: period === option }]"
+              @click="choosePeriod(option)"
+            >
+              {{ option }}
+              <v-icon v-if="period === option" icon="mdi-check" size="18" />
+            </button>
+          </div>
+        </v-menu>
+        <button class="pdf" type="button" :disabled="!ready || loading" @click="printReport"><v-icon icon="mdi-download" /> Export PDF</button>
+        <button type="button" :disabled="!ready || loading" @click="exportCsv"><v-icon icon="mdi-file-document-outline" /> Export CSV</button>
+        <button class="refresh" type="button" :disabled="loading" @click="loadReports"><v-icon icon="mdi-refresh" /> Refresh</button>
+      </div>
+      <p class="report-note">{{ rangeLabel }} · Asia/Manila · Sales: shipped or delivered orders, by order creation date.</p>
     </article>
-    <div class="kpis"><article v-for="kpi in kpis" :key="kpi.label" :class="kpi.color"><span><v-icon :icon="kpi.icon" /></span><strong>{{ kpi.value }}</strong><p>{{ kpi.label }}</p><small>{{ kpi.note }}</small></article></div>
-    <template v-if="activeTab === 'Inventory Report'">
-      <article class="panel stock-levels"><h2>Stock Levels by Product</h2><div class="stock-bars"><div v-for="product in products" :key="product.name"><i :class="product.stock < 150 ? 'critical' : product.stock <= 300 ? 'low' : 'healthy'" :style="{ height: product.stock / 6 + '%' }" /><span>{{ product.name }}</span></div></div><div class="stock-legend"><span><i class="healthy" /> In Stock (&gt;300)</span><span><i class="low" /> Low Stock (150–300)</span><span><i class="critical" /> Critical (&lt;150)</span></div></article>
-      <article class="panel inventory-summary"><h2>Inventory Summary Report</h2><div class="table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>Current Stock</th><th>Units Sold</th><th>Sell-Through Rate</th><th>Status</th></tr></thead><tbody><tr v-for="product in products" :key="product.rank"><td><strong>{{ product.name }}</strong></td><td>{{ product.category }}</td><td><b>{{ product.stock }}</b></td><td>{{ product.sold }}</td><td><div class="rate"><i :style="{ width: product.rate + '%' }" /><span>{{ product.rate }}%</span></div></td><td><em :class="product.stock <= 300 ? 'low-stock' : 'good-stock'">{{ product.stock <= 300 ? 'Low Stock' : 'In Stock' }}</em></td></tr></tbody></table></div></article>
+    <v-progress-linear v-if="loading" color="#dc3042" indeterminate class="load-state" />
+    <v-alert v-if="loadError" type="error" variant="tonal" class="load-state">{{ loadError }}</v-alert>
+    <v-alert v-if="warning && ready" type="warning" variant="tonal" class="load-state">{{ warning }}</v-alert>
+    <template v-if="ready">
+      <div class="kpis"><article v-for="kpi in kpis" :key="kpi.label" :class="kpi.color"><span><v-icon :icon="kpi.icon" /></span><strong>{{ kpi.value }}</strong><p>{{ kpi.label }}</p><small>{{ kpi.note }}</small></article></div>
+      <template v-if="activeTab === 'Inventory Report'">
+        <article class="panel stock-levels"><h2>Stock Levels by Product</h2>
+          <div class="stock-bars"><div v-for="product in products" :key="product.id"><i :class="stockClass(product.stock)" :style="{ height: percent(product.stock, maxStock) + '%' }" /><span>{{ product.name }}</span></div></div>
+          <div v-if="!products.length" class="empty">No products found.</div>
+          <div class="stock-legend"><span><i class="healthy" /> In Stock (≥30)</span><span><i class="low" /> Low Stock (1–29)</span><span><i class="critical" /> Out of Stock (≤0)</span></div>
+        </article>
+        <article class="panel inventory-summary"><h2>Inventory Summary Report</h2><p class="panel-note">Stock is current. Sales are matched completed-order quantities for the selected period. Sell-through requires opening stock and replenishment history.</p>
+          <div class="table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>Current Stock</th><th>Units Sold</th><th>Sell-Through Rate</th><th>Status</th></tr></thead>
+            <tbody><tr v-for="product in products" :key="product.id"><td><strong>{{ product.name }}</strong><small class="variant">{{ product.size }}</small></td><td>{{ product.category || '—' }}</td><td><b>{{ product.stock }}</b></td><td>{{ unitsAvailable ? soldById.get(product.id) || 0 : 'Unavailable' }}</td><td><span class="muted">Not available</span></td><td><em :class="product.stock <= 0 ? 'out-stock' : product.stock < 30 ? 'low-stock' : 'good-stock'">{{ product.stock <= 0 ? 'Out of Stock' : product.stock < 30 ? 'Low Stock' : 'In Stock' }}</em></td></tr><tr v-if="!products.length"><td colspan="6">No products found.</td></tr></tbody>
+          </table></div>
+        </article>
+      </template>
+      <template v-else-if="activeTab === 'Customer Report'">
+        <v-alert v-if="customerError" type="warning" variant="tonal" class="load-state">{{ customerError }}</v-alert>
+        <div class="customer-kpis"><article v-for="item in customerKpis" :key="item.label" :class="item.color"><p>{{ item.label }}</p><strong>{{ item.value }}</strong><small>{{ item.note }}</small></article></div>
+        <article class="panel acquisition"><h2>Customer Acquisition Trend</h2><p class="panel-note acquisition-note">New customers per month, counted from each customer's first order in the selected period.</p><div v-if="customerList.length" class="acquisition-chart"><div class="trend-bars"><div v-for="row in monthly" :key="row.key"><i class="t-customers" :style="{ height: percent(row.newCustomers, maxNewCustomers) + '%' }" :title="`${row.newCustomers} new customers`" /><span>{{ row.short }}</span></div></div></div><div v-else class="empty customer-empty">No customers found yet.</div></article>
+        <article class="panel segments"><h2>Customer Segments</h2><div class="segment-grid"><div v-for="segment in segmentSummary" :key="segment.name"><span :class="segment.color"><v-icon icon="mdi-account-group-outline" /></span><h3>{{ segment.name }}</h3><strong>{{ segment.count }}</strong><p>{{ segment.rule }}</p></div></div></article>
+      </template>
+      <template v-else-if="activeTab === 'Product Report'">
+        <div class="product-charts">
+          <article class="panel product-revenue"><h2>Revenue by Product</h2><div v-for="product in chartProducts" :key="product.key" class="product-bar"><span>{{ product.name }}</span><i :style="{ width: percent(product.revenue, maxProductRevenue) + '%', background: product.color }" :title="money(product.revenue)" /></div><div v-if="!chartProducts.length" class="empty">No completed-order item revenue available.</div><div class="product-axis"><span v-for="fraction in [0, 0.25, 0.5, 1]" :key="fraction">{{ compact(maxProductRevenue * fraction) }}</span></div></article>
+          <article class="panel share"><h2>Units Sold Share</h2><div class="donut" :style="{ background: unitsGradient }" /><div class="share-key"><span v-for="product in chartProducts" :key="product.key"><i :style="{ background: product.color }" />{{ product.name }}</span><span v-if="otherUnits > 0"><i :style="{ background: OTHER_COLOR }" />Other products</span></div><p v-if="!unitsAvailable" class="report-note">Known valid quantities only; item data is incomplete.</p></article>
+        </div>
+        <article class="panel performance"><h2>Product Performance</h2><p class="panel-note">Item revenue = historical unit price × quantity. Delivery charges and order-level discounts may cause differences from order totals.</p><div class="table-wrap"><table><thead><tr><th>#</th><th>Product</th><th>Category</th><th>Units Sold</th><th>Revenue</th><th>Stock</th><th>Revenue Share</th></tr></thead><tbody><tr v-for="product in performance" :key="product.key"><td><b class="rank">{{ product.rank }}</b></td><td><strong>{{ product.name }}</strong></td><td>{{ product.product?.category || '—' }}</td><td>{{ product.sold }}</td><td class="money">{{ money(product.revenue) }}<small v-if="product.missingPrices" class="variant">Partial</small></td><td><em :class="product.product && product.product.stock < 30 ? 'low-stock' : 'good-stock'">{{ product.product?.stock ?? 'Unmatched' }}</em></td><td><div class="share-value"><div class="mini-track"><i :style="{ width: percent(product.revenue, itemRevenue) + '%' }" /></div><span>{{ itemRevenue && !product.missingPrices ? percent(product.revenue, itemRevenue).toFixed(1) + '%' : '—' }}</span></div></td></tr><tr v-if="!performance.length"><td colspan="7">No valid item quantities in completed orders.</td></tr></tbody></table></div></article>
+        <div class="charts"><article class="panel customer-trend"><h2>Orders &amp; Customers Trend</h2><div class="trend-bars"><div v-for="row in monthly" :key="row.key"><div class="trend-pair"><i class="t-orders" :style="{ height: percent(row.orders, maxOrders) + '%' }" :title="`${row.orders} orders`" /><i class="t-customers" :style="{ height: percent(row.newCustomers, maxOrders) + '%' }" :title="`${row.newCustomers} new customers`" /></div><span>{{ row.short }}</span></div></div><div class="legend"><span><i class="l-orders" /> Orders</span><span><i class="l-customers" /> New Customers</span></div></article><article class="panel category"><h2>Units Sold by Category</h2><div v-for="(category, index) in categories" :key="category.name" class="bar"><span>{{ category.name }}</span><i :style="{ width: percent(category.value, maxCategory) + '%', background: shade(index) }" :title="`${category.value} units`" /></div><div class="axis"><span v-for="fraction in [0, .25, .5, .75, 1]" :key="fraction">{{ Math.round(maxCategory * fraction) }}</span></div></article></div>
+      </template>
+      <template v-else>
+        <article class="panel revenue"><header><h2>Revenue Over Time</h2><span><i /> Revenue</span></header>
+          <div class="line-chart"><div class="chart-y"><span v-for="fraction in [1, .75, .5, 0]" :key="fraction">{{ compact(maxRevenue * fraction) }}</span></div><svg viewBox="0 0 900 250" preserveAspectRatio="none" role="img" aria-label="Monthly completed-order revenue"><defs><linearGradient id="report-fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#dc3042" stop-opacity=".27" /><stop offset="1" stop-color="#dc3042" stop-opacity=".01" /></linearGradient></defs><path :d="areaPath" fill="url(#report-fill)" /><path :d="linePath" fill="none" stroke="#d52d40" stroke-width="4" /><circle v-for="point in coordinates" :key="point.key" :cx="point.x" :cy="point.y" r="4" fill="#d52d40"><title>{{ point.label }}: {{ money(point.revenue) }}</title></circle></svg></div><div class="months"><span v-for="row in monthly" :key="row.key">{{ row.label }}</span></div>
+        </article>
+        <article class="panel breakdown"><h2>Monthly Breakdown</h2><div class="table-wrap"><table><thead><tr><th>Month</th><th>Revenue</th><th>Orders</th><th>New Customers</th><th>Avg Order Value</th><th>Growth</th></tr></thead><tbody><tr v-for="row in monthly" :key="row.key"><td><strong>{{ row.label }}</strong></td><td class="money">{{ money(row.revenue) }}</td><td>{{ row.orders }}</td><td>{{ row.newCustomers }}</td><td>{{ money(row.completed ? row.revenue / row.completed : 0) }}</td><td :class="row.change !== null && row.change < 0 ? 'down' : 'up'">{{ growthText(row.change) }}</td></tr></tbody></table></div><p class="panel-note">New customers are counted from each customer's first order. Average order value uses shipped/delivered orders only. Growth compares monthly revenue with the previous calendar month.</p></article>
+        <div class="charts"><article class="panel category"><h2>Units Sold by Category</h2><div v-for="(category, index) in categories" :key="category.name" class="bar"><span>{{ category.name }}</span><i :style="{ width: percent(category.value, maxCategory) + '%', background: shade(index) }" :title="`${category.value} units`" /></div><div v-if="!categories.length" class="empty">No category sales available.</div><div class="axis"><span v-for="fraction in [0, .25, .5, .75, 1]" :key="fraction">{{ Math.round(maxCategory * fraction) }}</span></div></article><article class="panel customer-trend"><h2>Orders &amp; Customers Trend</h2><div class="trend-bars"><div v-for="row in monthly" :key="row.key"><div class="trend-pair"><i class="t-orders" :style="{ height: percent(row.orders, maxOrders) + '%' }" :title="`${row.orders} orders`" /><i class="t-customers" :style="{ height: percent(row.newCustomers, maxOrders) + '%' }" :title="`${row.newCustomers} new customers`" /></div><span>{{ row.short }}</span></div></div><div class="legend"><span><i class="l-orders" /> Orders</span><span><i class="l-customers" /> New Customers</span></div></article></div>
+      </template>
     </template>
-    <template v-else-if="activeTab === 'Customer Report'">
-      <div class="customer-kpis"><article v-for="item in customerKpis" :key="item.label" :class="item.color"><p>{{ item.label }}</p><strong>{{ item.value }}</strong><small>{{ item.note }}</small></article></div>
-      <article class="panel acquisition"><h2>Customer Acquisition Trend</h2><div class="acquisition-bars"><div v-for="row in monthly" :key="row.month"><i :style="{ height: row.customers / 9 + '%' }" /><span>{{ row.month }}</span></div></div></article>
-      <article class="panel segments"><h2>Customer Segments</h2><div class="segment-grid"><div v-for="segment in segments" :key="segment.name"><span :class="segment.color"><v-icon icon="mdi-account-group-outline" /></span><h3>{{ segment.name }}</h3><strong>{{ segment.total }}</strong><p>{{ segment.percent }} of customers<br>Avg spend: {{ segment.spend }}</p></div></div></article>
-    </template>
-    <template v-else-if="activeTab === 'Product Report'">
-      <div class="product-charts"><article class="panel product-revenue"><h2>Revenue by Product</h2><div v-for="product in products" :key="product.name" class="product-bar"><span>{{ product.name }}</span><i :style="{ width: product.revenuePercent + '%' }" /></div><div class="product-axis"><span>0</span><span>70000</span><span>140000</span><span>280000</span></div></article><article class="panel share"><h2>Units Sold Share</h2><div class="donut" /><div class="share-key"><span v-for="product in products" :key="product.name"><i :style="{ background: product.color }" />{{ product.name }}</span></div></article></div>
-      <article class="panel performance"><h2>Product Performance</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Product</th><th>Category</th><th>Units Sold</th><th>Revenue</th><th>Stock</th><th>Revenue Share</th></tr></thead><tbody><tr v-for="product in products" :key="product.rank"><td><b class="rank">{{ product.rank }}</b></td><td><strong>{{ product.name }}</strong></td><td>{{ product.category }}</td><td>{{ product.sold }}</td><td class="money">{{ product.revenue }}</td><td><em :class="product.stock < 250 ? 'low-stock' : 'good-stock'">{{ product.stock }}</em></td><td><div class="share-value"><i :style="{ width: product.share + '%' }" /><span>{{ product.share }}%</span></div></td></tr></tbody></table></div></article>
-      <div class="charts"><article class="panel customer-trend"><h2>Orders &amp; Customers Trend</h2><div class="trend-bars"><i v-for="row in monthly" :key="row.month" :style="{ height: row.orders / 10 + '%' }" /></div><div class="legend"><span><i /> Orders</span><span><i /> New Customers</span></div></article><article class="panel category"><h2>Units Sold by Category</h2><div v-for="category in categories" :key="category.name" class="bar"><span>{{ category.name }}</span><i :style="{ width: category.value / 32 + '%' }" /></div><div class="axis"><span>0</span><span>800</span><span>1600</span><span>2400</span><span>3200</span></div></article></div>
-    </template>
-    <template v-else><article class="panel revenue"><header><h2>Revenue Over Time</h2><span><i /> Revenue</span></header><div class="line-chart"><div class="chart-y"><span>300000</span><span>225000</span><span>150000</span><span>0</span></div><svg viewBox="0 0 900 250" preserveAspectRatio="none" role="img" aria-label="Revenue chart"><defs><linearGradient id="report-fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#dc3042" stop-opacity=".27"/><stop offset="1" stop-color="#dc3042" stop-opacity=".01"/></linearGradient></defs><path d="M0 205 L80 185 L160 166 L240 146 L320 124 L400 103 L480 83 C520 70 540 32 580 32 C620 32 638 76 676 63 C730 60 805 38 900 13 L900 250 L0 250Z" fill="url(#report-fill)"/><path d="M0 205 L80 185 L160 166 L240 146 L320 124 L400 103 L480 83 C520 70 540 32 580 32 C620 32 638 76 676 63 C730 60 805 38 900 13" fill="none" stroke="#d52d40" stroke-width="4"/></svg></div><div class="months"><span v-for="row in monthly" :key="row.month">{{ row.month }}</span></div></article>
-    <article class="panel breakdown"><h2>Monthly Breakdown</h2><div class="table-wrap"><table><thead><tr><th>Month</th><th>Revenue</th><th>Orders</th><th>Customers</th><th>Avg Order Value</th><th>Growth</th></tr></thead><tbody><tr v-for="row in monthly" :key="row.month"><td><strong>{{ row.month }}</strong></td><td class="money">{{ row.revenue }}</td><td>{{ row.orders }}</td><td>{{ row.customers }}</td><td>{{ row.average }}</td><td :class="row.growth.startsWith('↘') ? 'down' : 'up'">{{ row.growth }}</td></tr></tbody></table></div></article>
-    <div class="charts"><article class="panel category"><h2>Units Sold by Category</h2><div v-for="category in categories" :key="category.name" class="bar"><span>{{ category.name }}</span><i :style="{ width: category.value / 32 + '%' }" /></div><div class="axis"><span>0</span><span>800</span><span>1600</span><span>2400</span><span>3200</span></div></article><article class="panel customer-trend"><h2>Orders &amp; Customers Trend</h2><div class="trend-bars"><i v-for="row in monthly" :key="row.month" :style="{ height: row.orders / 10 + '%' }" /></div><div class="legend"><span><i /> Orders</span><span><i /> New Customers</span></div></article></div></template>
   </section>
 </template>
 
 <script setup lang="ts">
-  import { ref } from 'vue'
-  const emit = defineEmits<{ notice: [message: string] }>()
-  const activeTab = ref('Sales Report'); const period = ref('This Month')
-  const tabs = [{ label: 'Sales Report', icon: 'mdi-currency-usd' }, { label: 'Product Report', icon: 'mdi-cube-outline' }, { label: 'Customer Report', icon: 'mdi-account-group-outline' }, { label: 'Inventory Report', icon: 'mdi-view-grid-outline' }]
-  const kpis = [{ label: 'Total Revenue', value: '₱2,659,000.00', note: '13 months', icon: 'mdi-currency-usd', color: 'green' }, { label: 'Total Orders', value: '8,670', note: 'Avg 667/month', icon: 'mdi-cart-outline', color: 'blue' }, { label: 'Units Sold', value: '5,552', note: 'All products', icon: 'mdi-cube-outline', color: 'purple' }, { label: 'Growth Rate', value: '11.3%', note: 'vs last period', icon: 'mdi-trending-up', color: 'pink' }]
-  const monthly = [{ month: 'Mar 2025', revenue: '₱125,000.00', orders: 450, customers: 320, average: '₱277.78', growth: '—' }, { month: 'Apr 2025', revenue: '₱138,000.00', orders: 485, customers: 345, average: '₱284.54', growth: '↗ 10.4%' }, { month: 'May 2025', revenue: '₱152,000.00', orders: 520, customers: 380, average: '₱292.31', growth: '↗ 10.1%' }, { month: 'Jun 2025', revenue: '₱165,000.00', orders: 560, customers: 410, average: '₱294.64', growth: '↗ 8.6%' }, { month: 'Jul 2025', revenue: '₱178,000.00', orders: 595, customers: 445, average: '₱299.16', growth: '↗ 7.9%' }, { month: 'Aug 2025', revenue: '₱192,000.00', orders: 630, customers: 475, average: '₱304.76', growth: '↗ 7.9%' }, { month: 'Sep 2025', revenue: '₱205,000.00', orders: 670, customers: 510, average: '₱305.97', growth: '↗ 6.8%' }, { month: 'Oct 2025', revenue: '₱218,000.00', orders: 705, customers: 545, average: '₱309.22', growth: '↗ 6.3%' }, { month: 'Nov 2025', revenue: '₱232,000.00', orders: 750, customers: 580, average: '₱309.33', growth: '↗ 6.4%' }, { month: 'Dec 2025', revenue: '₱268,000.00', orders: 825, customers: 650, average: '₱324.85', growth: '↗ 14%' }, { month: 'Jan 2026', revenue: '₱242,000.00', orders: 780, customers: 620, average: '₱310.26', growth: '↘ 9.7%' }, { month: 'Feb 2026', revenue: '₱256,000.00', orders: 810, customers: 645, average: '₱316.05', growth: '↗ 5.8%' }, { month: 'Mar 2026', revenue: '₱285,000.00', orders: 895, customers: 720, average: '₱318.44', growth: '↗ 11.3%' }]
-  const categories = [{ name: 'Combo Packs', value: 950 }, { name: 'Classic', value: 3020 }, { name: 'Spicy', value: 900 }, { name: 'Premium', value: 680 }]
-  const customerKpis = [{ label: 'Total Customers', value: '720', note: '+12%', color: 'customer-green' }, { label: 'VIP Customers', value: '48', note: '6.7% of total', color: 'customer-purple' }, { label: 'Retention Rate', value: '87%', note: '+5% MoM', color: 'customer-blue' }]
-  const segments = [{ name: 'VIP', total: '48', percent: '6.7%', spend: '₱6,800', color: 'violet' }, { name: 'Regular', total: '432', percent: '60%', spend: '₱3,200', color: 'royal' }, { name: 'New', total: '240', percent: '33.3%', spend: '₱1,200', color: 'emerald' }]
-  const products = [{ rank: 1, name: 'TIKBOY Embutido (Pork)', category: 'Combo Packs', sold: '945', revenue: '₱264,600.00', stock: 180, rate: 84, share: 10, revenuePercent: 95, color: '#cf2b3e' }, { rank: 2, name: 'TIKBOY Longganisa (Big)', category: 'Classic', sold: '1,247', revenue: '₱199,520.00', stock: 450, rate: 73.5, share: 7.5, revenuePercent: 72, color: '#eb3547' }, { rank: 3, name: 'TIKBOY Longganisa (Small)', category: 'Classic', sold: '1,056', revenue: '₱179,520.00', stock: 380, rate: 73.5, share: 6.8, revenuePercent: 65, color: '#a91f31' }, { rank: 4, name: 'TIKBOY Spicy Longganisa', category: 'Spicy', sold: '892', revenue: '₱160,560.00', stock: 320, rate: 73.6, share: 6, revenuePercent: 57, color: '#ff4558' }, { rank: 5, name: 'TIKBOY Embutido (Chicken)', category: 'Premium', sold: '678', revenue: '₱149,160.00', stock: 240, rate: 73.9, share: 5.6, revenuePercent: 53, color: '#fb8300' }, { rank: 6, name: 'TIKBOY Sweet Longganisa', category: 'Classic', sold: '734', revenue: '₱121,110.00', stock: 410, rate: 64.2, share: 4.6, revenuePercent: 43, color: '#11aacc' }]
-  const notify = (message: string) => emit('notice', message)
+import { computed, onMounted, ref } from 'vue'
+import { supabase } from '@/lib/supabaseClient'
+
+type Raw = Record<string, unknown>
+type Item = { productId: string; name: string; quantity: number | null; price: number | null }
+type Order = { id: string; userId: string; total: number | null; status: string; date: string; items: Item[]; validItems: boolean }
+type Product = { id: string; name: string; category: string; size: string; stock: number; price: number }
+type Profile = { id: string; name: string; role: string }
+type Sales = { key: string; name: string; sold: number; revenue: number; missingPrices: number; product: Product | null }
+const emit = defineEmits<{ notice: [message: string] }>()
+const activeTab = ref('Sales Report')
+const period = ref('This Year')
+const showPeriod = ref(false)
+const periodOptions = ['This Month', 'Last 3 Months', 'This Year']
+function choosePeriod(option: string) {
+  period.value = option
+  showPeriod.value = false
+}
+const tabs = [
+  { label: 'Sales Report', icon: 'mdi-currency-usd' },
+  { label: 'Product Report', icon: 'mdi-cube-outline' },
+  { label: 'Customer Report', icon: 'mdi-account-group-outline' },
+  { label: 'Inventory Report', icon: 'mdi-view-grid-outline' },
+]
+// Same rules as the Users page
+const STAFF_ROLES = new Set(['admin', 'owner', 'employee', 'staff', 'manager', 'rider'])
+const VIP_MIN_ORDERS = 10
+const VIP_MIN_SPENT = 5000
+// Shades of the site's red, darkest to lightest
+const palette = ['#8f1a28', '#b3202f', '#d1283a', '#e5505e', '#f07c87', '#f7a8b0']
+const OTHER_COLOR = '#fbd5d9'
+function shade(index: number) { return palette[index % palette.length] || '#d1283a' }
+const loading = ref(false)
+const ready = ref(false)
+const loadError = ref('')
+const itemError = ref('')
+const orders = ref<Order[]>([])
+const profiles = ref<Profile[]>([])
+const customerError = ref('')
+const products = ref<Product[]>([])
+const today = ref(dateKey(new Date().toISOString()))
+
+function num(value: unknown): number | null {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null
+  const result = Number(value)
+  return Number.isFinite(result) ? result : null
+}
+function str(value: unknown) { return typeof value === 'string' ? value.trim() : '' }
+function id(value: unknown) { return typeof value === 'string' || typeof value === 'number' ? String(value) : '' }
+function norm(value: string) { return value.trim().replace(/\s+/g, ' ').toLowerCase() }
+function dateKey(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
+  const get = (type: string) => parts.find(p => p.type === type)?.value || ''
+  return `${get('year')}-${get('month')}-${get('day')}`
+}
+function monthKey(year: number, month: number) { return new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10) }
+function money(value: number) { return new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(value) }
+function compact(value: number) { return value >= 1e6 ? `₱${(value / 1e6).toFixed(1)}M` : value >= 1e3 ? `₱${(value / 1e3).toFixed(1)}K` : `₱${value.toFixed(0)}` }
+function percent(value: number, max: number) { return max > 0 ? Math.max(0, Math.min(100, value / max * 100)) : 0 }
+function stockClass(stock: number) { return stock <= 0 ? 'critical' : stock < 30 ? 'low' : 'healthy' }
+function change(current: number, previous: number): number | null { return previous === 0 ? current === 0 ? 0 : null : (current - previous) / Math.abs(previous) * 100 }
+function growthText(value: number | null) { return value === null ? 'N/A' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%` }
+function completed(order: Order) { return order.status === 'shipped' || order.status === 'delivered' }
+const range = computed(() => {
+  const year = Number(today.value.slice(0, 4))
+  const month = Number(today.value.slice(5, 7)) - 1
+  const length = period.value === 'This Year' ? 12 : period.value === 'Last 3 Months' ? 3 : 1
+  const start = period.value === 'This Year' ? 0 : month - length + 1
+  return { year, start, length, from: monthKey(year, start), to: monthKey(year, start + length), previous: monthKey(year, start - length) }
+})
+const rangeLabel = computed(() => {
+  const end = new Date(range.value.to + 'T00:00:00Z')
+  end.setUTCDate(end.getUTCDate() - 1)
+  return `${range.value.from} – ${end.toISOString().slice(0, 10)}`
+})
+const filteredOrders = computed(() => orders.value.filter(o => o.date >= range.value.from && o.date < range.value.to))
+const completedOrders = computed(() => filteredOrders.value.filter(completed))
+const revenue = computed(() => completedOrders.value.reduce((sum, o) => sum + (o.total ?? 0), 0))
+const priorRevenue = computed(() => orders.value.filter(o => o.date >= range.value.previous && o.date < range.value.from && completed(o)).reduce((sum, o) => sum + (o.total ?? 0), 0))
+const unitsAvailable = computed(() => !itemError.value && completedOrders.value.every(o => o.validItems))
+const unitsSold = computed(() => completedOrders.value.reduce((sum, o) => sum + o.items.reduce((total, i) => total + (i.quantity ?? 0), 0), 0))
+const kpis = computed(() => [
+  { label: 'Total Revenue', value: money(revenue.value), note: `${completedOrders.value.length} shipped/delivered orders`, icon: 'mdi-currency-usd', color: 'green' },
+  { label: 'Total Orders', value: filteredOrders.value.length.toLocaleString(), note: 'All statuses in selected period', icon: 'mdi-cart-outline', color: 'blue' },
+  { label: 'Units Sold', value: unitsAvailable.value ? unitsSold.value.toLocaleString() : 'Unavailable', note: 'Completed-order item quantities', icon: 'mdi-cube-outline', color: 'purple' },
+  { label: 'Growth Rate', value: growthText(change(revenue.value, priorRevenue.value)), note: 'vs previous full calendar period', icon: 'mdi-trending-up', color: 'pink' },
+])
+const customerList = computed(() => {
+  const count = new Map<string, number>()
+  const spent = new Map<string, number>()
+  const first = new Map<string, string>()
+  for (const order of orders.value) {
+    if (!order.userId || order.status === 'cancelled') continue
+    count.set(order.userId, (count.get(order.userId) || 0) + 1)
+    if (completed(order)) spent.set(order.userId, (spent.get(order.userId) || 0) + (order.total ?? 0))
+    if (order.date && (!first.get(order.userId) || order.date < first.get(order.userId)!)) first.set(order.userId, order.date)
+  }
+  return profiles.value
+    .filter(p => !STAFF_ROLES.has(p.role.toLowerCase()))
+    .map(p => {
+      const orderCount = count.get(p.id) || 0
+      const total = spent.get(p.id) || 0
+      const status = orderCount >= VIP_MIN_ORDERS || total >= VIP_MIN_SPENT ? 'VIP' : orderCount === 0 ? 'New' : 'Regular'
+      return { ...p, orders: orderCount, spent: total, status, firstOrder: first.get(p.id) || '' }
+    })
+})
+const customersReady = computed(() => !customerError.value)
+const customerKpis = computed(() => {
+  const total = customerList.value.length
+  const vip = customerList.value.filter(c => c.status === 'VIP').length
+  const repeat = customerList.value.filter(c => c.orders >= 2).length
+  const pct = (value: number) => total ? `${(value / total * 100).toFixed(1)}%` : '0%'
+  return [
+    { label: 'Total Customers', value: total.toLocaleString(), note: 'Registered customer accounts', color: 'customer-green' },
+    { label: 'VIP Customers', value: vip.toLocaleString(), note: `${pct(vip)} of customers`, color: 'customer-purple' },
+    { label: 'Retention Rate', value: total ? `${Math.round(repeat / total * 100)}%` : '0%', note: 'Customers with 2+ orders', color: 'customer-blue' },
+  ]
+})
+const segmentSummary = computed(() => [
+  { name: 'VIP', color: 'violet', count: customerList.value.filter(c => c.status === 'VIP').length, rule: `${VIP_MIN_ORDERS}+ orders or ${money(VIP_MIN_SPENT)}+ spent` },
+  { name: 'Regular', color: 'royal', count: customerList.value.filter(c => c.status === 'Regular').length, rule: 'Has ordered, below the VIP level' },
+  { name: 'New', color: 'emerald', count: customerList.value.filter(c => c.status === 'New').length, rule: 'Registered, no orders yet' },
+])
+const monthly = computed(() => {
+  let previous = orders.value.filter(o => o.date.slice(0, 7) === monthKey(range.value.year, range.value.start - 1).slice(0, 7) && completed(o)).reduce((sum, o) => sum + (o.total ?? 0), 0)
+  return Array.from({ length: range.value.length }, (_, index) => {
+    const key = monthKey(range.value.year, range.value.start + index).slice(0, 7)
+    const all = filteredOrders.value.filter(o => o.date.slice(0, 7) === key)
+    const done = all.filter(completed)
+    const total = done.reduce((sum, o) => sum + (o.total ?? 0), 0)
+    const date = new Date(key + '-01T00:00:00Z')
+    const row = { key, label: date.toLocaleDateString('en-PH', { month: 'short', year: 'numeric', timeZone: 'UTC' }), short: date.toLocaleDateString('en-PH', { month: 'short', timeZone: 'UTC' }), orders: all.length, newCustomers: customerList.value.filter(c => c.firstOrder.slice(0, 7) === key).length, completed: done.length, revenue: total, change: change(total, previous) }
+    previous = total
+    return row
+  })
+})
+const maxRevenue = computed(() => Math.max(1, ...monthly.value.map(r => r.revenue)))
+const maxOrders = computed(() => Math.max(1, ...monthly.value.map(r => Math.max(r.orders, r.newCustomers))))
+const maxNewCustomers = computed(() => Math.max(1, ...monthly.value.map(r => r.newCustomers)))
+const maxStock = computed(() => Math.max(1, ...products.value.map(p => p.stock)))
+const coordinates = computed(() => monthly.value.map((row, index, rows) => ({ ...row, x: rows.length === 1 ? 450 : index / (rows.length - 1) * 900, y: 245 - row.revenue / maxRevenue.value * 240 })))
+const linePath = computed(() => coordinates.value.map((p, index) => `${index ? 'L' : 'M'} ${p.x} ${p.y}`).join(' '))
+const areaPath = computed(() => {
+  const first = coordinates.value[0]
+  const last = coordinates.value[coordinates.value.length - 1]
+  return first && last ? `${linePath.value} L ${last.x} 250 L ${first.x} 250 Z` : ''
+})
+function parseItems(value: unknown) {
+  let raw = value
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw) } catch { return { items: [] as Item[], valid: false } } }
+  if (!Array.isArray(raw)) return { items: [] as Item[], valid: false }
+  let valid = raw.length > 0
+  const items: Item[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') { valid = false; continue }
+    const row = entry as Raw
+    const qty = num(row.quantity)
+    const quantity = qty !== null && Number.isSafeInteger(qty) && qty > 0 ? qty : null
+    if (quantity === null) valid = false
+    const price = num(row.price)
+    items.push({ productId: id(row.product_id), name: str(row.product_name) || 'Unnamed product', quantity, price: price !== null && price >= 0 ? price : null })
+  }
+  return { items, valid }
+}
+function matchProduct(item: Item) {
+  if (item.productId) return products.value.find(p => p.id === item.productId) || null
+  const matches = products.value.filter(p => {
+    const parts = [p.category, p.size].filter(Boolean)
+    const labels = [...(parts.length ? [] : [p.name]), `${p.name} [${parts.join(', ')}]`, `${p.name} (${parts.join(' – ')})`, `${p.name} (${parts.join(', ')})`]
+    return labels.some(label => norm(label) === norm(item.name))
+  })
+  return matches.length === 1 ? matches[0] || null : null
+}
+const performance = computed(() => {
+  const totals = new Map<string, Sales>()
+  for (const order of completedOrders.value) for (const item of order.items) {
+    if (item.quantity === null) continue
+    const product = matchProduct(item)
+    const key = product ? `id:${product.id}` : item.productId ? `unmatched-id:${item.productId}` : `name:${norm(item.name)}`
+    const name = product ? [product.name, product.category, product.size].filter(Boolean).join(' — ') : item.name
+    const row = totals.get(key) || { key, name, sold: 0, revenue: 0, missingPrices: 0, product }
+    row.sold += item.quantity
+    if (item.price === null) row.missingPrices++
+    else row.revenue += item.price * item.quantity
+    totals.set(key, row)
+  }
+  return [...totals.values()].sort((a, b) => b.revenue - a.revenue || b.sold - a.sold).map((p, index) => ({ ...p, rank: index + 1, color: palette[index % palette.length] || '#cf2b3e' }))
+})
+const chartProducts = computed(() => performance.value.slice(0, 6))
+const itemRevenue = computed(() => performance.value.reduce((sum, p) => sum + p.revenue, 0))
+const maxProductRevenue = computed(() => Math.max(1, ...chartProducts.value.map(p => p.revenue)))
+const otherUnits = computed(() => performance.value.slice(6).reduce((sum, p) => sum + p.sold, 0))
+const unitsGradient = computed(() => {
+  const total = performance.value.reduce((sum, p) => sum + p.sold, 0)
+  if (!total) return '#edf0f4'
+  let start = 0
+  const values = [...chartProducts.value.map(p => ({ units: p.sold, color: p.color })), { units: otherUnits.value, color: OTHER_COLOR }]
+  const segments = values.filter(p => p.units > 0).map(p => {
+    const end = start + p.units / total * 100
+    const result = `${p.color} ${start}% ${end}%`
+    start = end
+    return result
+  })
+  return `conic-gradient(${segments.join(',')})`
+})
+const soldById = computed(() => new Map(performance.value.filter(p => p.product).map(p => [p.product!.id, p.sold])))
+const categories = computed(() => {
+  const totals = new Map<string, number>()
+  for (const product of performance.value) {
+    const category = product.product ? product.product.category || 'Uncategorized' : 'Unmatched product'
+    totals.set(category, (totals.get(category) || 0) + product.sold)
+  }
+  return [...totals].map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value)
+})
+const maxCategory = computed(() => Math.max(1, ...categories.value.map(c => c.value)))
+const warning = computed(() => {
+  const messages: string[] = []
+  if (itemError.value) messages.push(itemError.value)
+  const invalidDates = orders.value.filter(o => !o.date).length
+  const invalidTotals = completedOrders.value.filter(o => o.total === null).length
+  const invalidItems = completedOrders.value.filter(o => !o.validItems).length
+  const invalidPrices = completedOrders.value.reduce((sum, o) => sum + o.items.filter(i => i.price === null).length, 0)
+  const unmatched = performance.value.filter(p => !p.product).length
+  if (invalidDates) messages.push(`${invalidDates} orders excluded: missing/invalid creation date.`)
+  if (invalidTotals) messages.push(`${invalidTotals} completed orders have invalid totals; revenue is partial.`)
+  if (invalidItems) messages.push(`${invalidItems} completed orders have missing/invalid quantities. Product charts and tables show known quantities only.`)
+  if (invalidPrices) messages.push(`${invalidPrices} item lines have invalid prices; item revenue is partial.`)
+  if (unmatched) messages.push(`${unmatched} sales groups are unmatched to inventory and excluded from inventory-row sales.`)
+  return messages.join(' ')
+})
+function errorText(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error) }
+async function readPages(table: 'orders' | 'products' | 'profiles', columns: string): Promise<Raw[]> {
+  const rows: Raw[] = []
+  for (let offset = 0; ; offset += 500) {
+    const { data, error } = await supabase.from(table).select(columns).order('id').range(offset, offset + 499)
+    if (error) throw error
+    const page = (data || []) as unknown as Raw[]
+    rows.push(...page)
+    if (page.length < 500) return rows
+  }
+}
+async function loadReports() {
+  if (loading.value) return
+  loading.value = true
+  ready.value = false
+  loadError.value = ''
+  itemError.value = ''
+  try {
+    const [base, inventory] = await Promise.all([readPages('orders', 'id, user_id, total, status, date_created'), readPages('products', 'id, name, category, size, stock, price')])
+    const items = new Map<string, unknown>()
+    try {
+      for (const row of await readPages('orders', 'id, items')) items.set(id(row.id), row.items)
+    } catch (error: unknown) { itemError.value = `Order items unavailable: ${errorText(error)}` }
+    orders.value = base.map(row => {
+      const parsed = parseItems(items.get(id(row.id)))
+      return { id: id(row.id), userId: id(row.user_id), total: num(row.total), status: str(row.status).toLowerCase() || 'pending', date: dateKey(str(row.date_created)), items: parsed.items, validItems: parsed.valid }
+    })
+    products.value = inventory.map(row => ({ id: id(row.id), name: str(row.name), category: str(row.category), size: str(row.size), stock: num(row.stock) ?? 0, price: num(row.price) ?? 0 }))
+    customerError.value = ''
+    try {
+      profiles.value = (await readPages('profiles', 'id, full_name, role')).map(row => ({ id: id(row.id), name: str(row.full_name) || 'Unnamed customer', role: str(row.role) || 'customer' }))
+    } catch (error: unknown) {
+      profiles.value = []
+      customerError.value = `Customer data unavailable: ${errorText(error)}`
+    }
+    today.value = dateKey(new Date().toISOString())
+    ready.value = true
+  } catch (error: unknown) { loadError.value = errorText(error); emit('notice', loadError.value) }
+  finally { loading.value = false }
+}
+function exportRows(): (string | number)[][] {
+  const meta: (string | number)[][] = [
+    ['Tikboy', activeTab.value], ['Period', rangeLabel.value], ['Timezone', 'Asia/Manila'],
+    ['Sales definition', 'Shipped or delivered; grouped by order creation date'],
+    ['Inventory definition', 'Current snapshot; not historical stock'],
+    ['Data warnings', warning.value || 'No detected order-item issues'],
+    ['Customer metrics', customerError.value || 'From profiles and orders; staff roles excluded'], [],
+  ]
+  if (activeTab.value === 'Inventory Report') return [...meta, ['Product', 'Category', 'Size', 'Current Stock', 'Matched Period Units Sold', 'Sell-through'], ...products.value.map(p => [p.name, p.category, p.size, p.stock, unitsAvailable.value ? soldById.value.get(p.id) || 0 : 'Unavailable', 'Unavailable'])]
+  if (activeTab.value === 'Product Report') return [...meta, ['Product', 'Category', 'Units Sold', 'Known Item Revenue', 'Missing Price Lines', 'Current Stock'], ...performance.value.map(p => [p.name, p.product?.category || '', p.sold, p.revenue, p.missingPrices, p.product?.stock ?? 'Unmatched'])]
+  if (activeTab.value === 'Customer Report') return [...meta, ['Customer', 'Role', 'Orders', 'Total Spent', 'Segment'], ...customerList.value.map(c => [c.name, c.role, c.orders, c.spent, c.status])]
+  return [...meta, ['Month', 'Revenue', 'All Orders', 'New Customers', 'Completed Orders', 'Avg Completed Order Value', 'Revenue Change'], ...monthly.value.map(r => [r.label, r.revenue, r.orders, r.newCustomers, r.completed, r.completed ? r.revenue / r.completed : 0, growthText(r.change)])]
+}
+function exportCsv() {
+  const cell = (value: string | number) => {
+    let text = String(value)
+    if (typeof value === 'string' && /^[=+@\-\t\r]/.test(text)) text = "'" + text
+    return `"${text.replace(/"/g, '""')}"`
+  }
+  const csv = '\uFEFF' + exportRows().map(row => row.map(cell).join(',')).join('\r\n')
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `tikboy-${activeTab.value.toLowerCase().replace(/ /g, '-')}-${range.value.from}.csv`
+  document.body.appendChild(link); link.click(); link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  emit('notice', 'Report CSV exported.')
+}
+function printReport() {
+  const popup = window.open('', '_blank')
+  if (!popup) { emit('notice', 'Allow popups to open the printable report.'); return }
+  const escape = (value: string | number) => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c)
+  popup.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Tikboy ${escape(activeTab.value)}</title><style>body{font:12px Arial;color:#172b49;margin:24px}h1{color:#dc3042}table{border-collapse:collapse;width:100%}td{padding:8px;border:1px solid #ddd}tr{break-inside:avoid}@page{size:A4 landscape;margin:12mm}</style></head><body><h1>Tikboy ${escape(activeTab.value)}</h1><table>${exportRows().map(row => `<tr>${row.map(c => `<td>${escape(c)}</td>`).join('')}</tr>`).join('')}</table></body></html>`)
+  popup.document.close(); popup.focus()
+  setTimeout(() => popup.print(), 250)
+  emit('notice', 'Choose Save as PDF in the print dialog.')
+}
+onMounted(loadReports)
 </script>
 
 <style scoped>
-  .reports-page{padding:40px;}.report-controls,.panel{border:1px solid #e0e5ec;border-radius:20px;background:#fff;box-shadow:0 2px 3px rgba(11,32,62,.05)}.report-controls{padding:30px}.tabs{display:flex;max-width:810px;padding:5px;border-radius:16px;background:#f1f2f5}.tabs button{display:flex;flex:1;align-items:center;justify-content:center;gap:11px;height:45px;border:0;border-radius:12px;background:transparent;color:#3f516a;font-weight:700}.tabs .active{background:#df3043;color:#fff;box-shadow:0 5px 10px rgba(210,42,58,.25)}.export-row{display:flex;gap:15px;margin-top:20px}.export-row select,.export-row button{height:46px;padding:0 18px;border:1px solid #d1d9e4;border-radius:10px;background:#fff;font:inherit;font-weight:700}.export-row button{display:flex;align-items:center;gap:10px}.export-row .pdf{border:0;background:#dc3042;color:white}.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:30px;margin:30px 0}.kpis article{min-height:210px;padding:25px;border:1px solid;border-radius:20px}.kpis span{display:grid;place-items:center;width:50px;height:50px;border-radius:17px;background:#fff;box-shadow:0 2px 5px #d8d8d8}.kpis strong{display:block;margin-top:19px;color:#061c3c;font-size:29px}.kpis p{margin:9px 0;color:#526882;font-size:17px}.kpis small{color:#7b8aa0;font-size:14px}.green{background:#effdf4;border-color:#cff8dc}.green span{color:#00a749}.blue{background:#eff6ff;border-color:#d6e7ff}.blue span{color:#1864ed}.purple{background:#fbf4ff;border-color:#efdfff}.purple span{color:#9824f8}.pink{background:#fff1f2;border-color:#ffd7da}.pink span{color:#df3043}.revenue{padding:33px 30px 36px}.revenue header{display:flex;justify-content:space-between}.revenue h2,.breakdown h2,.charts h2{margin:0;color:#071d3c;font-size:25px}.revenue header span{display:flex;align-items:center;gap:9px;color:#3c516f}.revenue header i{width:16px;height:16px;border-radius:50%;background:#cf2b3e}.line-chart{position:relative;height:250px;margin:36px 5px 0 78px;border-left:2px solid #95a2b5;border-bottom:2px solid #95a2b5;background:repeating-linear-gradient(to bottom,transparent 0,transparent 73px,#e7ebef 74px,transparent 75px)}.chart-y{position:absolute;left:-62px;display:flex;height:100%;width:53px;flex-direction:column;justify-content:space-between;color:#778499;font-size:14px;text-align:right}.line-chart svg{position:absolute;inset:0;width:100%;height:100%}.months{display:flex;justify-content:space-between;margin:7px 0 0 78px;color:#778499;font-size:13px}.breakdown{margin-top:30px;overflow:hidden}.breakdown h2{padding:34px 30px}.table-wrap{overflow-x:auto}table{width:100%;min-width:880px;border-collapse:collapse}th{height:65px;background:#fafbfc;color:#122947;text-align:left}th:first-child,td:first-child{padding-left:30px}td{padding:22px 15px;border-top:1px solid #e6e9ed;color:#2a4261;font-size:16px}.money{color:#d82d40;font-size:18px;font-weight:800}.up{color:#00a64b}.down{color:#e72d40}.charts{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:30px}.charts .panel{min-height:430px;padding:34px 30px}.category .bar{display:grid;grid-template-columns:78px 1fr;align-items:center;height:82px;margin-top:27px}.category .bar span{color:#68768b;text-align:right}.category .bar i{display:block;height:65px;margin-left:10px;border-radius:0 11px 11px 0;background:#cf2b3e}.axis{display:flex;justify-content:space-between;margin-left:88px;color:#68768b;font-size:14px}.trend-bars{display:flex;align-items:flex-end;justify-content:space-around;height:280px;margin-top:37px;border-left:2px solid #95a2b5;border-bottom:2px solid #95a2b5;background:repeating-linear-gradient(to right,transparent 0,transparent 65px,#edf0f3 66px,transparent 67px)}.trend-bars i{width:24px;border-radius:10px 10px 0 0;background:#ec3546}.legend{display:flex;justify-content:center;gap:13px;margin-top:28px;color:#dc3345}.legend span{display:flex;align-items:center;gap:5px}.legend i{width:16px;height:13px;background:#cf2b3e}.legend span:nth-child(2) i{background:#ed3547}@media(max-width:1250px){.reports-page{padding:28px}.kpis{grid-template-columns:repeat(2,1fr)}.charts{grid-template-columns:1fr}.tabs{max-width:none}}@media(max-width:700px){.reports-page{padding:18px 15px}.tabs{overflow-x:auto}.tabs button{min-width:145px}.export-row{flex-wrap:wrap}.kpis{grid-template-columns:1fr;gap:15px}.kpis article{min-height:165px}.revenue,.charts .panel{padding:25px 18px}.line-chart,.months{margin-left:50px}.chart-y{left:-48px}.months span:nth-child(even){display:none}}
-  .product-charts{display:grid;grid-template-columns:1fr 1fr;gap:30px}.product-charts .panel{min-height:460px;padding:34px 30px}.product-revenue h2,.share h2,.performance h2{margin:0;color:#071d3c;font-size:25px}.product-bar{display:grid;grid-template-columns:170px 1fr;align-items:center;height:50px;margin-top:30px}.product-bar span{color:#8490a2;font-size:13px;text-align:right}.product-bar i{display:block;height:40px;margin-left:10px;border-radius:0 10px 10px 0;background:#cf2b3e}.product-axis{display:flex;justify-content:space-between;margin:0 10px 0 180px;color:#8490a2;font-size:13px}.donut{width:215px;aspect-ratio:1;margin:64px auto 35px;border-radius:50%;background:conic-gradient(#cf2b3e 0 19%,#fff 19% 21%,#eb3547 21% 38%,#fff 38% 40%,#a91f31 40% 55%,#fff 55% 57%,#ff4558 57% 71%,#fff 71% 73%,#fb8300 73% 86%,#fff 86% 88%,#11aacc 88% 100%);mask:radial-gradient(transparent 0 52%,#000 53%)}.share-key{display:grid;grid-template-columns:1fr 1fr;gap:12px;color:#405574;font-size:14px}.share-key span{display:flex;align-items:center;gap:8px}.share-key i{width:13px;height:13px;border-radius:50%}.performance{margin-top:30px;overflow:hidden}.performance h2{padding:34px 30px}.rank{display:grid;place-items:center;width:36px;height:36px;border-radius:11px;background:#df3043;color:#fff}.performance em{padding:5px 10px;border-radius:10px;font-style:normal;font-size:14px}.low-stock{background:#fff4b7;color:#db9300}.good-stock{background:#d8fae5;color:#00a548}.share-value{display:flex;align-items:center;gap:9px}.share-value i{display:block;width:32px;height:10px;border-radius:8px;background:#f1f2f5}.share-value i::first-letter{color:#df3043}@media(max-width:1250px){.product-charts{grid-template-columns:1fr}}@media(max-width:700px){.product-charts .panel{padding:25px 18px}.product-bar{grid-template-columns:95px 1fr}.product-axis{margin-left:105px}.share-key{grid-template-columns:1fr}}
-  .customer-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:30px;margin:-1px 0 30px}.customer-kpis article{min-height:170px;padding:30px;border-radius:20px}.customer-kpis p{margin:0;color:#566b86;font-size:17px}.customer-kpis strong{display:block;margin:10px 0 12px;color:#071d3c;font-size:39px}.customer-kpis small{font-size:16px}.customer-green{background:#effdf4;color:#00a649}.customer-purple{background:#fbf4ff;color:#9824f8}.customer-blue{background:#eff6ff;color:#1654df}.acquisition{padding:34px 30px;margin-bottom:30px}.acquisition h2,.segments h2{margin:0;color:#071d3c;font-size:25px}.acquisition-bars{display:flex;align-items:flex-end;justify-content:space-around;height:300px;margin:38px 5px 0 80px;border-left:2px solid #95a2b5;border-bottom:2px solid #95a2b5;background:repeating-linear-gradient(to bottom,transparent 0,transparent 74px,#e8ebef 75px,transparent 76px)}.acquisition-bars div{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}.acquisition-bars i{display:block;width:min(70%,54px);border-radius:10px 10px 0 0;background:#cf2b3e}.acquisition-bars span{position:relative;top:25px;white-space:nowrap;color:#8490a2;font-size:13px}.segments{overflow:hidden}.segments h2{padding:34px 30px;border-bottom:1px solid #e6e9ed}.segment-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;padding:30px}.segment-grid>div{padding:25px;border:1px solid #edf0f3;border-radius:18px}.segment-grid span{display:grid;place-items:center;width:50px;height:50px;border-radius:17px;color:#fff}.violet{background:#9824f8}.royal{background:#1c67f5}.emerald{background:#00aa4e}.segment-grid h3{margin:20px 0 10px;color:#071d3c;font-size:22px}.segment-grid strong{font-size:38px}.segment-grid p{margin:9px 0 0;color:#6f7e94;font-size:14px}@media(max-width:900px){.customer-kpis,.segment-grid{grid-template-columns:1fr}.acquisition-bars{margin-left:50px}.acquisition-bars div:nth-child(even){display:none}}@media(max-width:700px){.customer-kpis{gap:15px}.acquisition{padding:25px 18px}.acquisition-bars{height:220px}}
-  .stock-levels{padding:34px 30px;margin-bottom:30px}.stock-levels h2,.inventory-summary h2{margin:0;color:#071d3c;font-size:25px}.stock-bars{display:flex;align-items:flex-end;justify-content:space-around;height:300px;margin:37px 5px 0 80px;border-left:2px solid #95a2b5;border-bottom:2px solid #95a2b5;background:repeating-linear-gradient(to right,transparent 0,transparent 140px,#edf0f3 141px,transparent 142px),repeating-linear-gradient(to bottom,transparent 0,transparent 74px,#edf0f3 75px,transparent 76px)}.stock-bars div{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}.stock-bars i{display:block;width:min(70%,118px);border-radius:9px 9px 0 0}.stock-bars span{position:relative;top:23px;max-width:120px;color:#8490a2;font-size:12px;text-align:center}.healthy{background:#23c55e}.low{background:#f7a009}.critical{background:#ef4444}.stock-legend{display:flex;justify-content:center;gap:28px;margin-top:42px;color:#3f516a}.stock-legend span{display:flex;align-items:center;gap:9px}.stock-legend i{width:16px;height:16px;border-radius:50%}.inventory-summary{overflow:hidden}.inventory-summary h2{padding:34px 30px}.inventory-summary td b{font-size:18px;color:#071d3c}.rate{display:flex;align-items:center;gap:10px}.rate i{display:block;width:60px;height:10px;border-radius:8px;background:#f0f1f3;position:relative}.rate i::after{content:'';display:block;height:100%;border-radius:inherit;background:#df3043;width:70%}@media(max-width:700px){.stock-levels{padding:25px 18px}.stock-bars{height:220px;margin-left:45px}.stock-bars div:nth-child(even){display:none}.stock-legend{align-items:flex-start;flex-direction:column;gap:8px;margin-top:35px}}
+/* Original page layout, spacing, colors and card styling. */
+.reports-page { padding: 40px; }
+.report-controls, .panel { border: 1px solid #e0e5ec; border-radius: 20px; background: #fff; box-shadow: 0 2px 3px rgba(11,32,62,.05); }
+.report-controls { padding: 30px; }
+.tabs { display: flex; max-width: 810px; padding: 5px; border-radius: 16px; background: #f1f2f5; }
+.tabs button { display: flex; flex: 1; align-items: center; justify-content: center; gap: 11px; height: 45px; border: 0; border-radius: 12px; background: transparent; color: #3f516a; font-weight: 700; }
+.tabs .active { background: #df3043; color: #fff; box-shadow: 0 5px 10px rgba(210,42,58,.25); }
+.export-row { display: flex; gap: 15px; margin-top: 20px; flex-wrap: wrap; }
+.export-row select, .export-row button { height: 46px; padding: 0 18px; border: 1px solid #d1d9e4; border-radius: 10px; background: #fff; font: inherit; font-weight: 700; }
+.export-row button { display: flex; align-items: center; gap: 10px; }
+.export-row .pdf { border: 0; background: #dc3042; color: white; }
+/* Period dropdown, same style as the Orders filter dropdown */
+.period-button { color: #0a1830; }
+.filter-menu { min-width: 230px; padding: 14px; border: 1px solid #dfe5ec; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(11,32,62,.12); }
+.filter-label { margin: 4px 0 8px; color: #62738d; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.filter-option { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 40px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: #0a1830; font: inherit; font-size: 15px; font-weight: 600; text-align: left; }
+.filter-option:hover { background: #f2f4f7; }
+.filter-option.active { background: #fff5f6; color: #d42e40; }
+/* Period filter: readable text on a white background */
+.export-row select {
+  color: #122947;
+  background-color: #fff;
+  color-scheme: light;
+}
+
+.export-row select option {
+  color: #122947;
+  background-color: #fff;
+}
+.kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 30px; margin: 30px 0; }
+.kpis article { min-height: 210px; padding: 25px; border: 1px solid; border-radius: 20px; }
+.kpis span { display: grid; place-items: center; width: 50px; height: 50px; border-radius: 17px; background: #fff; box-shadow: 0 2px 5px #d8d8d8; }
+.kpis strong { display: block; margin-top: 19px; color: #061c3c; font-size: 29px; overflow-wrap: anywhere; }
+.kpis p { margin: 9px 0; color: #526882; font-size: 17px; }
+.kpis small { color: #7b8aa0; font-size: 14px; }
+.green { background: #effdf4; border-color: #cff8dc !important; }
+.green span { color: #00a749; }
+.blue { background: #eff6ff; border-color: #d6e7ff !important; }
+.blue span { color: #1864ed; }
+.purple { background: #fbf4ff; border-color: #efdfff !important; }
+.purple span { color: #9824f8; }
+.pink { background: #fff1f2; border-color: #ffd7da !important; }
+.pink span { color: #df3043; }
+.revenue { padding: 33px 30px 36px; }
+.revenue header { display: flex; justify-content: space-between; }
+.revenue h2, .breakdown h2, .charts h2 { margin: 0; color: #071d3c; font-size: 25px; }
+.revenue header span { display: flex; align-items: center; gap: 9px; color: #3c516f; }
+.revenue header i { width: 16px; height: 16px; border-radius: 50%; background: #cf2b3e; }
+.line-chart { position: relative; height: 250px; margin: 36px 5px 0 78px; border-left: 2px solid #95a2b5; border-bottom: 2px solid #95a2b5; background: repeating-linear-gradient(to bottom,transparent 0,transparent 73px,#e7ebef 74px,transparent 75px); }
+.chart-y { position: absolute; left: -72px; display: flex; height: 100%; width: 63px; flex-direction: column; justify-content: space-between; color: #778499; font-size: 13px; text-align: right; }
+.line-chart svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.months { display: flex; justify-content: space-between; gap: 6px; margin: 7px 0 0 78px; color: #778499; font-size: 12px; }
+.months span { text-align: center; }
+.breakdown { margin-top: 30px; overflow: hidden; }
+.breakdown h2 { padding: 34px 30px; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; min-width: 880px; border-collapse: collapse; }
+th { height: 65px; padding: 0 15px; background: #fafbfc; color: #122947; text-align: left; }
+th:first-child, td:first-child { padding-left: 30px; }
+td { padding: 22px 15px; border-top: 1px solid #e6e9ed; color: #2a4261; font-size: 16px; }
+.money { color: #d82d40; font-size: 18px; font-weight: 800; }
+.up { color: #00a64b; }
+.down { color: #e72d40; }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 30px; }
+.charts .panel { min-width: 0; min-height: 430px; padding: 34px 30px; }
+.category .bar { display: grid; grid-template-columns: 98px 1fr; align-items: center; min-height: 82px; margin-top: 27px; }
+.category .bar span { color: #68768b; text-align: right; font-size: 13px; overflow-wrap: anywhere; }
+.category .bar i { display: block; height: 65px; margin-left: 10px; border-radius: 0 11px 11px 0; background: #cf2b3e; max-width: calc(100% - 10px); }
+.axis { display: flex; justify-content: space-between; margin-left: 108px; color: #68768b; font-size: 14px; }
+.trend-bars { display: flex; align-items: flex-end; justify-content: space-around; gap: 5px; height: 280px; margin-top: 37px; border-left: 2px solid #95a2b5; border-bottom: 2px solid #95a2b5; background: repeating-linear-gradient(to right,transparent 0,transparent 65px,#edf0f3 66px,transparent 67px); }
+.trend-bars > div { position: relative; display: flex; align-items: flex-end; justify-content: center; height: 100%; flex: 1; }
+.trend-bars i { display: block; width: min(70%,24px); border-radius: 10px 10px 0 0; background: #ec3546; }
+.trend-pair { display: flex; align-items: flex-end; justify-content: center; gap: 4px; width: 100%; height: 100%; }
+.trend-pair i { width: min(38%,20px); }
+.t-orders, .l-orders { background: #9f1d2c !important; }
+.t-customers, .l-customers { background: #f26b78 !important; }
+.acquisition-note { margin: 10px 0 0; }
+.acquisition-chart { padding-bottom: 20px; }
+.trend-bars span { position: absolute; bottom: -23px; color: #8490a2; font-size: 11px; }
+.legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 13px; margin-top: 38px; color: #dc3345; font-size: 13px; }
+.legend span { display: flex; align-items: center; gap: 5px; }
+.legend i { width: 16px; height: 13px; background: #cf2b3e; }
+/* Product report */
+.product-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+.product-charts .panel { min-width: 0; min-height: 460px; padding: 34px 30px; }
+.product-revenue h2, .share h2, .performance h2 { margin: 0; color: #071d3c; font-size: 25px; }
+.product-bar { display: grid; grid-template-columns: 170px 1fr; align-items: center; min-height: 50px; margin-top: 30px; }
+.product-bar span { color: #8490a2; font-size: 13px; text-align: right; overflow-wrap: anywhere; }
+.product-bar i { display: block; height: 40px; margin-left: 10px; border-radius: 0 10px 10px 0; background: #cf2b3e; max-width: calc(100% - 10px); }
+.product-axis { display: flex; justify-content: space-between; margin: 12px 10px 0 180px; color: #8490a2; font-size: 12px; }
+.donut { width: 215px; aspect-ratio: 1; margin: 64px auto 35px; border-radius: 50%; mask: radial-gradient(transparent 0 52%,#000 53%); }
+.share-key { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; color: #405574; font-size: 14px; }
+.share-key span { display: flex; align-items: center; gap: 8px; }
+.share-key i { width: 13px; height: 13px; flex: 0 0 13px; border-radius: 50%; }
+.performance { margin-top: 30px; overflow: hidden; }
+.performance h2 { padding: 34px 30px; }
+.rank { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #df3043; color: #fff; }
+.performance em, .inventory-summary em { padding: 5px 10px; border-radius: 10px; font-style: normal; font-size: 14px; white-space: nowrap; }
+.low-stock { background: #fff4b7; color: #a76e00; }
+.good-stock { background: #d8fae5; color: #00843b; }
+.out-stock { background: #ffe1e5; color: #bc2036; }
+.share-value { display: flex; align-items: center; gap: 9px; }
+.mini-track { width: 70px; height: 10px; border-radius: 8px; background: #f1f2f5; overflow: hidden; }
+.mini-track i { display: block; height: 100%; border-radius: 8px; background: #df3043; }
+/* Customer report: original layout with honest unavailable states. */
+.customer-kpis { display: grid; grid-template-columns: repeat(3,1fr); gap: 30px; margin: -1px 0 30px; }
+.customer-kpis article { min-height: 170px; padding: 30px; border-radius: 20px; }
+.customer-kpis p { margin: 0; color: #566b86; font-size: 17px; }
+.customer-kpis strong { display: block; margin: 10px 0 12px; color: #071d3c; font-size: 39px; }
+.customer-kpis small { font-size: 16px; }
+.customer-green { background: #effdf4; color: #00a649; }
+.customer-purple { background: #fbf4ff; color: #9824f8; }
+.customer-blue { background: #eff6ff; color: #1654df; }
+.acquisition { padding: 34px 30px; margin-bottom: 30px; }
+.acquisition h2, .segments h2 { margin: 0; color: #071d3c; font-size: 25px; }
+.segments { overflow: hidden; }
+.segments h2 { padding: 34px 30px; border-bottom: 1px solid #e6e9ed; }
+.segment-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 20px; padding: 30px; }
+.segment-grid > div { padding: 25px; border: 1px solid #edf0f3; border-radius: 18px; }
+.segment-grid span { display: grid; place-items: center; width: 50px; height: 50px; border-radius: 17px; color: #fff; }
+.violet { background: #9824f8; }
+.royal { background: #1c67f5; }
+.emerald { background: #00aa4e; }
+.segment-grid h3 { margin: 20px 0 10px; color: #071d3c; font-size: 22px; }
+.segment-grid strong { font-size: 38px; }
+.segment-grid p { margin: 9px 0 0; color: #6f7e94; font-size: 14px; }
+/* Inventory report */
+.stock-levels { padding: 34px 30px; margin-bottom: 30px; }
+.stock-levels h2, .inventory-summary h2 { margin: 0; color: #071d3c; font-size: 25px; }
+.stock-bars { display: flex; align-items: flex-end; justify-content: space-around; gap: 10px; height: 300px; margin: 37px 5px 70px 80px; border-left: 2px solid #95a2b5; border-bottom: 2px solid #95a2b5; background: repeating-linear-gradient(to right,transparent 0,transparent 140px,#edf0f3 141px,transparent 142px),repeating-linear-gradient(to bottom,transparent 0,transparent 74px,#edf0f3 75px,transparent 76px); overflow-x: clip; }
+.stock-bars > div { position: relative; display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+.stock-bars i { display: block; width: min(70%,118px); border-radius: 9px 9px 0 0; }
+.stock-bars span { position: absolute; top: calc(100% + 10px); width: 100%; max-width: 120px; color: #8490a2; font-size: 10px; text-align: center; overflow-wrap: anywhere; }
+.healthy { background: #23c55e; }
+.low { background: #f7a009; }
+.critical { background: #ef4444; }
+.stock-legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 28px; margin-top: 42px; color: #3f516a; }
+.stock-legend span { display: flex; align-items: center; gap: 9px; }
+.stock-legend i { width: 16px; height: 16px; border-radius: 50%; }
+.inventory-summary { overflow: hidden; }
+.inventory-summary h2 { padding: 34px 30px; }
+.inventory-summary td b { font-size: 18px; color: #071d3c; }
+/* Data messages and interaction states */
+.report-note { margin: 15px 0 0; color: #718096; font-size: 12px; line-height: 1.6; }
+.panel-note { margin: -12px 30px 22px; color: #718096; font-size: 12px; line-height: 1.6; }
+.load-state { margin-top: 20px; }
+.variant { display: block; margin-top: 5px; font-size: 12px; color: #718096; }
+.muted { color: #8490a2 !important; }
+.empty { display: grid; place-items: center; min-height: 180px; color: #8490a2; text-align: center; padding: 24px; }
+.customer-empty { min-height: 300px; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .5; }
+button:focus-visible, select:focus-visible { outline: 3px solid #276bcc; outline-offset: 2px; }
+/* Original responsive breakpoints */
+@media(max-width:1250px) {
+  .reports-page { padding: 28px; }
+  .kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .charts, .product-charts { grid-template-columns: 1fr; }
+  .tabs { max-width: none; }
+}
+@media(max-width:900px) {
+  .customer-kpis, .segment-grid { grid-template-columns: 1fr; }
+}
+@media(max-width:700px) {
+  .reports-page { padding: 18px 15px; }
+  .tabs { overflow-x: auto; }
+  .tabs button { min-width: 145px; }
+  .export-row { flex-wrap: wrap; }
+  .kpis { grid-template-columns: 1fr; gap: 15px; }
+  .kpis article { min-height: 165px; }
+  .revenue, .charts .panel, .product-charts .panel, .acquisition, .stock-levels { padding: 25px 18px; }
+  .line-chart, .months { margin-left: 50px; }
+  .chart-y { left: -50px; width: 43px; font-size: 10px; }
+  .months span:nth-child(even) { display: none; }
+  .product-bar { grid-template-columns: 95px 1fr; }
+  .product-axis { margin-left: 105px; }
+  .share-key { grid-template-columns: 1fr; }
+  .customer-kpis { gap: 15px; }
+  .stock-bars { height: 220px; margin-left: 15px; }
+  .stock-legend { align-items: flex-start; flex-direction: column; gap: 8px; margin-top: 35px; }
+}
 </style>

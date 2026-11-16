@@ -15,7 +15,7 @@
           />
         </div>
 
-        <v-card class="access-card" elevation="0">
+        <v-card v-if="!registrationOpen" class="access-card" elevation="0">
           <div class="shield-badge">
             <v-icon icon="mdi-shield-outline" size="38" />
           </div>
@@ -92,12 +92,151 @@
           </button>
         </v-card>
 
+        <v-card v-else class="access-card" elevation="0">
+          <div class="shield-badge">
+            <v-icon icon="mdi-account-plus-outline" size="38" />
+          </div>
+
+          <header class="access-header">
+            <h1>Create an Owner Account</h1>
+
+            <p>
+              Create an Owner account using your email and password.
+            </p>
+          </header>
+
+          <v-form @submit.prevent="registerOwner">
+            <div class="name-row">
+              <div>
+                <label for="register-first-name">
+                  <v-icon icon="mdi-account-outline" size="21" />
+                  First Name
+                </label>
+
+                <v-text-field
+                  id="register-first-name"
+                  v-model="registration.firstName"
+                  aria-label="First name"
+                  class="access-input"
+                  hide-details
+                  placeholder="First name"
+                  autocomplete="given-name"
+                  variant="solo"
+                  :disabled="registering"
+                />
+              </div>
+
+              <div>
+                <label for="register-last-name">
+                  <v-icon icon="mdi-account-outline" size="21" />
+                  Last Name
+                </label>
+
+                <v-text-field
+                  id="register-last-name"
+                  v-model="registration.lastName"
+                  aria-label="Last name"
+                  class="access-input"
+                  hide-details
+                  placeholder="Last name"
+                  autocomplete="family-name"
+                  variant="solo"
+                  :disabled="registering"
+                />
+              </div>
+            </div>
+
+            <label for="register-email">
+              <v-icon icon="mdi-email-outline" size="21" />
+              Email Address
+            </label>
+
+            <v-text-field
+              id="register-email"
+              v-model="registration.email"
+              aria-label="Email address"
+              class="access-input"
+              hide-details
+              placeholder="Enter your email address"
+              type="email"
+              autocomplete="email"
+              variant="solo"
+              :disabled="registering"
+            />
+
+            <label for="register-password">
+              <v-icon icon="mdi-lock-outline" size="21" />
+              Password
+            </label>
+
+            <v-text-field
+              id="register-password"
+              v-model="registration.password"
+              aria-label="Password"
+              class="access-input"
+              hide-details
+              placeholder="Use at least 8 characters"
+              type="password"
+              autocomplete="new-password"
+              variant="solo"
+              :disabled="registering"
+            />
+
+            <label for="register-confirm-password">
+              <v-icon icon="mdi-lock-check-outline" size="21" />
+              Confirm Password
+            </label>
+
+            <v-text-field
+              id="register-confirm-password"
+              v-model="registration.confirmPassword"
+              aria-label="Confirm password"
+              class="access-input"
+              hide-details
+              placeholder="Re-enter your password"
+              type="password"
+              autocomplete="new-password"
+              variant="solo"
+              :disabled="registering"
+            />
+
+            <p
+              v-if="registrationMessage"
+              :class="['form-message', registrationMessageType]"
+              role="alert"
+            >
+              {{ registrationMessage }}
+            </p>
+
+            <v-btn
+              block
+              class="submit-button"
+              size="x-large"
+              type="submit"
+              :loading="registering"
+            >
+              Create Account
+              <v-icon icon="mdi-arrow-right" end />
+            </v-btn>
+          </v-form>
+
+          <button
+            class="text-action"
+            type="button"
+            :disabled="registering"
+            @click="closeRegistration"
+          >
+            Back to Login
+          </button>
+        </v-card>
+
         <p class="security-note">
           <v-icon icon="mdi-lock-outline" size="21" />
           Secure access for TIKBOY LONGGANISA Dashboard
         </p>
 
         <button
+          v-if="!registrationOpen"
           class="back-link"
           type="button"
           @click="backToStore"
@@ -107,83 +246,6 @@
       </section>
     </v-main>
 
-    <v-dialog v-model="registrationOpen" max-width="500">
-      <v-card class="registration-card">
-        <v-card-title>Create Owner Account</v-card-title>
-
-        <v-card-text>
-          <p class="registration-description">
-            Create an Owner account using your email and password.
-          </p>
-
-          <v-text-field
-            v-model="registration.firstName"
-            label="First Name"
-            variant="outlined"
-            :disabled="registering"
-          />
-
-          <v-text-field
-            v-model="registration.lastName"
-            label="Last Name"
-            variant="outlined"
-            :disabled="registering"
-          />
-
-          <v-text-field
-            v-model="registration.email"
-            label="Email Address"
-            type="email"
-            variant="outlined"
-            :disabled="registering"
-          />
-
-          <v-text-field
-            v-model="registration.password"
-            label="Password"
-            type="password"
-            variant="outlined"
-            hint="Use at least 8 characters."
-            :disabled="registering"
-          />
-
-          <v-text-field
-            v-model="registration.confirmPassword"
-            label="Confirm Password"
-            type="password"
-            variant="outlined"
-            :disabled="registering"
-          />
-
-          <p
-            v-if="registrationMessage"
-            :class="['form-message', registrationMessageType]"
-          >
-            {{ registrationMessage }}
-          </p>
-        </v-card-text>
-
-        <v-card-actions>
-          <v-btn
-            :disabled="registering"
-            @click="registrationOpen = false"
-          >
-            Cancel
-          </v-btn>
-
-          <v-spacer />
-
-          <v-btn
-            color="primary"
-            variant="flat"
-            :loading="registering"
-            @click="registerOwner"
-          >
-            Create Account
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
   </v-app>
 </template>
 
@@ -235,7 +297,12 @@ function resetRegistrationForm() {
 
 function openRegistration() {
   resetRegistrationForm()
+  setMessage('')
   registrationOpen.value = true
+}
+
+function closeRegistration() {
+  registrationOpen.value = false
 }
 
 async function login() {
@@ -534,16 +601,23 @@ label {
   font-size: 16px;
 }
 
-.registration-card {
-  border-radius: 16px;
+.name-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
 }
 
-.registration-description {
-  margin: 0 0 22px;
-  color: #526985;
+.text-action:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 @media (max-width: 600px) {
+  .name-row {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
   .access-page {
     width: min(100% - 32px, 560px);
     margin-top: 20px;

@@ -1,6 +1,6 @@
 <template>
   <section class="analytics-page">
-    <v-progress-linear v-if="loading" color="primary" indeterminate />
+    <v-progress-linear v-if="loading" color="#d1283a" indeterminate />
 
     <article class="panel trend-panel">
       <h2>Orders &amp; Customers Trend</h2>
@@ -44,12 +44,12 @@
         </p>
 
         <div class="horizontal-chart">
-          <div v-for="item in categoryData" :key="item.name" class="category-row">
+          <div v-for="(item, index) in categoryData" :key="item.name" class="category-row">
             <span>{{ item.name }}</span>
             <div>
               <i
                 :title="`${item.value} units`"
-                :style="{ width: (item.value / categoryMax) * 100 + '%' }"
+                :style="{ width: (item.value / categoryMax) * 100 + '%', background: categoryColor(index) }"
               />
             </div>
           </div>
@@ -100,6 +100,13 @@ type MonthPoint = { key: string; month: string; orders: number; customers: numbe
 const emit = defineEmits<{ notice: [message: string] }>()
 
 const MONTHS_SHOWN = 12
+
+// Shades of the site's red, from darkest to lightest
+const CATEGORY_COLORS = ['#8f1a28', '#b3202f', '#d1283a', '#e5505e', '#f07c87', '#f7a8b0']
+
+function categoryColor(index: number) {
+  return CATEGORY_COLORS[index % CATEGORY_COLORS.length]
+}
 
 const loading = ref(false)
 const monthly = ref<MonthPoint[]>([])
@@ -323,7 +330,7 @@ onMounted(loadAnalytics)
 </script>
 
 <style scoped>
-  .analytics-page { padding:40px; }.panel { border:1px solid #e0e5ec; border-radius:20px; background:white; box-shadow:0 2px 3px rgba(11,32,62,.04); } h2 { margin:0; color:#071d3d; font-size:25px; font-weight:800; }.trend-panel { padding:34px 30px 36px; }.chart-area { display:flex; height:360px; margin:38px 5px 0 80px; border-left:2px solid #8f9bae; border-bottom:2px solid #8f9bae; background:repeating-linear-gradient(to bottom,transparent 0,transparent 88px,#e8ebef 89px,transparent 90px); }.y-axis { position:relative; left:-52px; display:flex; width:45px; flex-direction:column; justify-content:space-between; padding:0 0 0; color:#68768b; font-size:14px; text-align:right; }.bars { display:flex; flex:1; justify-content:space-around; align-items:stretch; min-width:0; }.bar-set { display:flex; flex:1; flex-direction:column; justify-content:flex-end; align-items:center; min-width:38px; }.bars-inner { display:flex; align-items:flex-end; justify-content:center; gap:5px; height:100%; width:100%; }.bars i { width:min(37%,38px); min-width:11px; border-radius:10px 10px 0 0; }.orders { background:#cf2b3e; }.customers { background:#ed3547; }.bar-set > span { position:relative; top:25px; white-space:nowrap; color:#68768b; font-size:14px; }.legend { display:flex; justify-content:center; gap:13px; margin-top:42px; color:#dc3345; font-size:17px; }.legend span { display:flex; align-items:center; gap:5px; }.legend i { width:16px; height:13px; background:#cf2b3e; }.legend span:nth-child(2) i { background:#ed3547; }.bottom-grid { display:grid; grid-template-columns:1fr 1fr; gap:29px; margin-top:30px; }.category-panel,.summary { min-height:500px; padding:34px 30px; }.horizontal-chart { margin:38px 7px 0 80px; }.category-row { display:grid; grid-template-columns:80px 1fr; align-items:center; height:81px; }.category-row > span { position:relative; left:-10px; color:#68768b; font-size:14px; text-align:right; }.category-row > div { height:100%; border-left:2px solid #8f9bae; background:repeating-linear-gradient(to right,transparent 0,transparent 140px,#e8ebef 141px,transparent 142px); }.category-row i { display:block; height:65px; margin-top:8px; border-radius:0 11px 11px 0; background:#cf2b3e; }.axis { display:flex; justify-content:space-between; margin:0 8px 0 80px; color:#68768b; font-size:14px; }.summary > div { display:flex; min-height:110px; flex-direction:column; justify-content:center; margin-top:20px; padding:18px 20px; border-radius:17px; }.summary span,.summary strong { display:block; }.summary strong { margin-top:8px; font-size:29px; }.revenue { background:#e2fbe9; color:#008a3e; }.growth { background:#e5f0ff; color:#154fdb; }.top-product { background:#f3e9ff; color:#6d10bb; }.top-product strong { font-size:22px; }.average { background:#fff0da; color:#ce5000; }@media(max-width:1100px){.analytics-page{padding:28px}.bottom-grid{grid-template-columns:1fr}.bar-set:nth-child(2n){display:none}}@media(max-width:540px){.analytics-page{padding:18px 15px}.trend-panel,.category-panel,.summary{padding:25px 18px}.chart-area{height:260px;margin-left:48px}.y-axis{left:-46px}.bar-set:nth-child(3n){display:none}.bar-set > span{font-size:11px}.horizontal-chart,.axis{margin-left:50px}.category-row{grid-template-columns:50px 1fr}.category-row > span{font-size:12px}}
+  .analytics-page { padding:40px; }.panel { border:1px solid #e0e5ec; border-radius:20px; background:white; box-shadow:0 2px 3px rgba(11,32,62,.04); } h2 { margin:0; color:#071d3d; font-size:25px; font-weight:800; }.trend-panel { padding:34px 30px 36px; }.chart-area { display:flex; height:360px; margin:38px 5px 0 80px; border-left:2px solid #8f9bae; border-bottom:2px solid #8f9bae; background:repeating-linear-gradient(to bottom,transparent 0,transparent 88px,#e8ebef 89px,transparent 90px); }.y-axis { position:relative; left:-52px; display:flex; width:45px; flex-direction:column; justify-content:space-between; padding:0 0 0; color:#68768b; font-size:14px; text-align:right; }.bars { display:flex; flex:1; justify-content:space-around; align-items:stretch; min-width:0; }.bar-set { display:flex; flex:1; flex-direction:column; justify-content:flex-end; align-items:center; min-width:38px; }.bars-inner { display:flex; align-items:flex-end; justify-content:center; gap:5px; height:100%; width:100%; }.bars i { width:min(37%,38px); min-width:11px; border-radius:10px 10px 0 0; }.orders { background:#9f1d2c; }.customers { background:#f26b78; }.bar-set > span { position:relative; top:25px; white-space:nowrap; color:#68768b; font-size:14px; }.legend { display:flex; justify-content:center; gap:24px; margin-top:42px; color:#355173; font-size:17px; font-weight:600; }.legend span { display:flex; align-items:center; gap:5px; }.legend i { width:16px; height:13px; border-radius:4px; background:#9f1d2c; }.legend span:nth-child(2) i { background:#f26b78; }.bottom-grid { display:grid; grid-template-columns:1fr 1fr; gap:29px; margin-top:30px; }.category-panel,.summary { min-height:500px; padding:34px 30px; }.horizontal-chart { margin:38px 7px 0 80px; }.category-row { display:grid; grid-template-columns:80px 1fr; align-items:center; height:81px; }.category-row > span { position:relative; left:-10px; color:#68768b; font-size:14px; text-align:right; }.category-row > div { height:100%; border-left:2px solid #8f9bae; background:repeating-linear-gradient(to right,transparent 0,transparent 140px,#e8ebef 141px,transparent 142px); }.category-row i { display:block; height:65px; margin-top:8px; border-radius:0 11px 11px 0; background:#cf2b3e; }.axis { display:flex; justify-content:space-between; margin:0 8px 0 80px; color:#68768b; font-size:14px; }.summary > div { display:flex; min-height:110px; flex-direction:column; justify-content:center; margin-top:20px; padding:18px 20px; border-radius:17px; }.summary span,.summary strong { display:block; }.summary strong { margin-top:8px; font-size:29px; }.revenue { background:#e2fbe9; color:#008a3e; }.growth { background:#e5f0ff; color:#154fdb; }.top-product { background:#f3e9ff; color:#6d10bb; }.top-product strong { font-size:22px; }.average { background:#fff0da; color:#ce5000; }@media(max-width:1100px){.analytics-page{padding:28px}.bottom-grid{grid-template-columns:1fr}.bar-set:nth-child(2n){display:none}}@media(max-width:540px){.analytics-page{padding:18px 15px}.trend-panel,.category-panel,.summary{padding:25px 18px}.chart-area{height:260px;margin-left:48px}.y-axis{left:-46px}.bar-set:nth-child(3n){display:none}.bar-set > span{font-size:11px}.horizontal-chart,.axis{margin-left:50px}.category-row{grid-template-columns:50px 1fr}.category-row > span{font-size:12px}}
 
 .empty-note { margin: 24px 0 0; color: #68768b; font-size: 15px; }
 .period { margin: 6px 0 0; color: #68768b; font-size: 14px; }

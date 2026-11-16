@@ -50,9 +50,39 @@
             <input v-model="search" placeholder="Search..." />
           </label>
 
-          <button aria-label="Notifications" class="icon-button" type="button" @click="notify('No new notifications')">
-            <v-icon icon="mdi-bell-outline" size="28" />
-          </button>
+          <v-menu v-model="showNotifications" :close-on-content-click="false" location="bottom end" offset="10">
+            <template #activator="{ props: menuProps }">
+              <button v-bind="menuProps" aria-label="Notifications" class="icon-button bell-button" type="button">
+                <v-icon :icon="unreadCount ? 'mdi-bell-ring-outline' : 'mdi-bell-outline'" size="28" />
+                <span v-if="unreadCount" class="bell-badge">{{ unreadCount > 9 ? '9+' : unreadCount }}</span>
+              </button>
+            </template>
+
+            <div class="notification-panel">
+              <p class="panel-label">Notifications</p>
+
+              <div v-if="notifications.length === 0" class="notification-empty">No new orders yet.</div>
+
+              <button
+                v-for="item in notifications"
+                :key="item.id"
+                type="button"
+                :class="['notification-item', { unread: isUnread(item) }]"
+                @click="openNotification"
+              >
+                <span class="notification-icon"><v-icon icon="mdi-cart-outline" size="20" /></span>
+                <span class="notification-text">
+                  <strong>New order {{ item.orderNumber }}</strong>
+                  <small>{{ formatCurrency(item.total) }} · {{ timeAgo(item.createdAt) }}</small>
+                </span>
+                <i v-if="isUnread(item)" class="unread-dot" aria-hidden="true" />
+              </button>
+
+              <button type="button" class="panel-action" :disabled="!unreadCount" @click="markAllRead">
+                Mark all as read
+              </button>
+            </div>
+          </v-menu>
 
           <button class="outline-button" type="button" :disabled="exporting" @click="exportOverview">
             <v-icon icon="mdi-download" />
@@ -67,7 +97,7 @@
       </header>
 
       <Orders v-if="activeNav === 'Orders'" :search="search" @notice="notify" />
-      <Customers v-else-if="activeNav === 'Customers'" :search="search" @notice="notify" />
+      <Users v-else-if="activeNav === 'Users'" :search="search" @notice="notify" />
       <Analytics v-else-if="activeNav === 'Analytics'" />
       <Inventory v-else-if="activeNav === 'Inventory'" @notice="notify" />
       <Reports v-else-if="activeNav === 'Reports'" @notice="notify" />
@@ -78,7 +108,7 @@
         <v-alert v-if="loadError" type="error" variant="tonal" class="load-error">
           {{ loadError }}
           <template #append>
-            <v-btn size="small" variant="text" @click="loadDashboard">Retry</v-btn>
+            <v-btn size="small" variant="text" color="#d1283a" @click="loadDashboard">Retry</v-btn>
           </template>
         </v-alert>
 
@@ -91,9 +121,9 @@
             <span class="blue"><v-icon icon="mdi-cart-outline" /></span>
             View Orders
           </button>
-          <button type="button" @click="activeNav = 'Customers'">
+          <button type="button" @click="activeNav = 'Users'">
             <span class="purple"><v-icon icon="mdi-account-group-outline" /></span>
-            Customers
+            Users
           </button>
           <button type="button" @click="exportOverview">
             <span class="green"><v-icon icon="mdi-download" /></span>
@@ -105,7 +135,7 @@
           </button>
         </div>
 
-        <v-progress-linear v-if="loading" color="primary" indeterminate class="dashboard-loader" />
+        <v-progress-linear v-if="loading" color="#d1283a" indeterminate class="dashboard-loader" />
 
         <div class="stat-grid">
           <article v-for="stat in stats" :key="stat.label" class="stat-card">
@@ -219,25 +249,25 @@
           <v-text-field v-model="customTo" label="To" type="date" variant="outlined" />
         </v-card-text>
         <v-card-actions>
-          <v-btn variant="text" @click="clearDateFilter">Clear</v-btn>
+          <v-btn variant="text" color="#d1283a" @click="clearDateFilter">Clear</v-btn>
           <v-spacer />
           <v-btn @click="showDateFilter = false">Cancel</v-btn>
-          <v-btn color="primary" variant="flat" @click="applyDateFilter">Apply</v-btn>
+          <v-btn color="#d1283a" variant="flat" @click="applyDateFilter">Apply</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
 
-    <v-snackbar v-model="snackbar" color="primary" location="top right">
+    <v-snackbar v-model="snackbar" color="#d1283a" location="top right">
       {{ notice }}
     </v-snackbar>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 import Analytics from '@/components/Analytics.vue'
-import Customers from '@/components/Customers.vue'
+import Users from '@/components/Users.vue'
 import Inventory from '@/components/Inventory.vue'
 import Messages from '@/components/Messages.vue'
 import Orders from '@/components/Orders.vue'
@@ -262,6 +292,13 @@ type DashboardOrder = DatabaseOrder & {
   items: OrderItem[]
 }
 
+type OrderNotification = {
+  id: string
+  orderNumber: string
+  total: number
+  createdAt: string
+}
+
 const emit = defineEmits<{ logout: [] }>()
 
 const MONTHLY_TARGET = 300000
@@ -275,7 +312,8 @@ const loading = ref(false)
 const exporting = ref(false)
 const loadError = ref('')
 const showDateFilter = ref(false)
-const selectedMonth = ref<string | null>(currentMonthValue())
+const selectedMonth = ref<string | null>(null)
+const dashboardYear = ref(new Date().getFullYear())
 const customFrom = ref('')
 const customTo = ref('')
 const appliedFrom = ref('')
@@ -283,10 +321,20 @@ const appliedTo = ref('')
 const orders = ref<DashboardOrder[]>([])
 const productCount = ref(0)
 
+const LAST_SEEN_KEY = 'tikboy:notifications-last-seen'
+const MAX_NOTIFICATIONS = 10
+const showNotifications = ref(false)
+const notifications = ref<OrderNotification[]>([])
+const newOrderAlerts = ref(true)
+const lastSeen = ref(readLastSeen())
+let ordersChannel: ReturnType<typeof supabase.channel> | null = null
+
+const unreadCount = computed(() => notifications.value.filter(isUnread).length)
+
 const navigation = [
   { label: 'Overview', icon: 'mdi-home-outline' },
   { label: 'Orders', icon: 'mdi-cart-outline' },
-  { label: 'Customers', icon: 'mdi-account-group-outline' },
+  { label: 'Users', icon: 'mdi-account-group-outline' },
   { label: 'Analytics', icon: 'mdi-chart-bar' },
   { label: 'Inventory', icon: 'mdi-view-grid-outline' },
   { label: 'Reports', icon: 'mdi-file-document-outline' },
@@ -312,9 +360,15 @@ const todayLabel = computed(() => new Date().toLocaleDateString(undefined, {
 }))
 
 const rangeButtonLabel = computed(() => {
-  if (appliedFrom.value || appliedTo.value) return 'Custom range'
-  const option = monthOptions.value.find((month) => month.value === selectedMonth.value)
-  return option?.title || 'Select period'
+  if (customFrom.value || customTo.value) {
+    return 'Custom range'
+  }
+
+  const option = monthOptions.value.find(
+    (month) => month.value === selectedMonth.value,
+  )
+
+  return option?.title || `Jan – Dec ${dashboardYear.value}`
 })
 
 const filteredOrders = computed(() => orders.value.filter(isInsideAppliedRange))
@@ -332,24 +386,35 @@ const stats = computed(() => [
   { label: 'Avg Order Value', value: formatCurrency(averageOrderValue.value), icon: 'mdi-chart-line', color: 'orange', help: 'Completed orders only' },
 ])
 
+// Brightest red for the biggest group, then clearly darker steps for each smaller one
+const STATUS_SHADES = ['#ff3b4e', '#cf1f33', '#a1172a', '#751020', '#4d0b15', '#2b060c']
+
 const statusSummary = computed(() => {
-  const meta: Record<string, { label: string; color: string }> = {
-    pending: { label: 'Pending', color: '#f49a1f' },
-    processing: { label: 'Processing', color: '#8d52e8' },
-    shipped: { label: 'Shipped', color: '#2876dc' },
-    delivered: { label: 'Delivered', color: '#20a65a' },
+  const labels: Record<string, string> = {
+    pending: 'Pending',
+    confirmed: 'Confirmed',
+    processing: 'Processing',
+    shipped: 'Shipped',
+    delivered: 'Delivered',
+    cancelled: 'Cancelled',
   }
   const counts = new Map<string, number>()
   for (const order of filteredOrders.value) {
     const key = normalizeStatus(order.status)
     counts.set(key, (counts.get(key) || 0) + 1)
   }
-  return Array.from(counts.entries()).map(([name, count]) => ({
-    name,
-    label: meta[name]?.label || capitalize(name),
-    color: meta[name]?.color || '#7b8798',
-    count,
-  }))
+  return Array.from(counts.entries())
+    .map(([name, count]) => ({
+      name,
+      label: labels[name] || capitalize(name),
+      count,
+    }))
+    // Largest group first
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .map((status, index) => ({
+      ...status,
+      color: STATUS_SHADES[Math.min(index, STATUS_SHADES.length - 1)],
+    }))
 })
 
 const statusGradient = computed(() => {
@@ -366,20 +431,32 @@ const statusGradient = computed(() => {
 })
 
 const revenuePoints = computed(() => {
-  const days = new Map<string, number>()
+  const year = dashboardYear.value
+
+  // Create all 12 months, even when some months have no completed orders.
+  const months = Array.from({ length: 12 }, (_, monthIndex) => ({
+    label: new Date(year, monthIndex, 1).toLocaleDateString(undefined, {
+      month: 'short',
+    }),
+    total: 0,
+  }))
+
   for (const order of completedOrders.value) {
     if (!order.date_created) continue
+
     const date = new Date(order.date_created)
+
     if (Number.isNaN(date.getTime())) continue
-    const key = date.toISOString().slice(0, 10)
-    days.set(key, (days.get(key) || 0) + toNumber(order.total))
+    if (date.getFullYear() !== year) continue
+
+    const month = months[date.getMonth()]
+
+    if (month) {
+      month.total += toNumber(order.total)
+    }
   }
-  return Array.from(days.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, total]) => ({
-      label: new Date(`${key}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
-      total,
-    }))
+
+  return months
 })
 
 const chartMax = computed(() => Math.max(1, ...revenuePoints.value.map((point) => point.total)))
@@ -443,18 +520,13 @@ const topProducts = computed(() => {
 
 const pageTitle = computed(() => ({
   Orders: 'Order Management',
-  Customers: 'Customer Management',
+  Users: 'User Management',
   Analytics: 'Sales Analytics',
   Inventory: 'Inventory Management',
   Reports: 'Business Reports',
   Messages: 'Customer Messages',
   Settings: 'Settings & Security',
 } as Record<string, string>)[activeNav.value] ?? 'Dashboard Overview')
-
-function currentMonthValue() {
-  const now = new Date()
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-}
 
 function toNumber(value: unknown) {
   const number = Number(value)
@@ -510,29 +582,60 @@ function formatCompactCurrency(value: number) {
   return formatCurrency(value)
 }
 
-function dateOnly(value: string) {
-  return value.slice(0, 10)
+function localDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+
+  return `${year}-${month}-${day}`
 }
 
 function isInsideAppliedRange(order: DashboardOrder) {
-  if (!order.date_created) return !appliedFrom.value && !appliedTo.value
-  const date = dateOnly(order.date_created)
-  if (appliedFrom.value && date < appliedFrom.value) return false
-  if (appliedTo.value && date > appliedTo.value) return false
+  if (!order.date_created) return false
+
+  const date = new Date(order.date_created)
+
+  if (Number.isNaN(date.getTime())) return false
+
+  const key = localDateKey(date)
+
+  if (appliedFrom.value && key < appliedFrom.value) return false
+  if (appliedTo.value && key > appliedTo.value) return false
+
   return true
+}
+
+function setYearRange(year = new Date().getFullYear()) {
+  dashboardYear.value = year
+  appliedFrom.value = `${year}-01-01`
+  appliedTo.value = `${year}-12-31`
 }
 
 function setMonthRange(month: string | null) {
   if (!month) {
-    appliedFrom.value = ''
-    appliedTo.value = ''
+    setYearRange()
     return
   }
+
   const [year, monthNumber] = month.split('-').map(Number)
+
+  if (
+    !year ||
+    !monthNumber ||
+    monthNumber < 1 ||
+    monthNumber > 12
+  ) {
+    setYearRange()
+    return
+  }
+
+  dashboardYear.value = year
+
   const start = new Date(year, monthNumber - 1, 1)
   const end = new Date(year, monthNumber, 0)
-  appliedFrom.value = start.toISOString().slice(0, 10)
-  appliedTo.value = end.toISOString().slice(0, 10)
+
+  appliedFrom.value = localDateKey(start)
+  appliedTo.value = localDateKey(end)
 }
 
 function onMonthChange() {
@@ -542,11 +645,36 @@ function onMonthChange() {
 
 function applyDateFilter() {
   if (customFrom.value || customTo.value) {
-    appliedFrom.value = customFrom.value
-    appliedTo.value = customTo.value
+    if (
+      customFrom.value &&
+      customTo.value &&
+      customFrom.value > customTo.value
+    ) {
+      notify('The From date must be on or before the To date.')
+      return
+    }
+
+    const rangeYear = Number(
+      (customFrom.value || customTo.value).slice(0, 4),
+    )
+
+    // Keep the January–December chart within one year.
+    if (
+      customFrom.value &&
+      customTo.value &&
+      customFrom.value.slice(0, 4) !== customTo.value.slice(0, 4)
+    ) {
+      notify('Choose dates within the same year for the monthly chart.')
+      return
+    }
+
+    dashboardYear.value = rangeYear
+    appliedFrom.value = customFrom.value || `${rangeYear}-01-01`
+    appliedTo.value = customTo.value || `${rangeYear}-12-31`
   } else {
     setMonthRange(selectedMonth.value)
   }
+
   showDateFilter.value = false
 }
 
@@ -554,8 +682,10 @@ function clearDateFilter() {
   selectedMonth.value = null
   customFrom.value = ''
   customTo.value = ''
-  appliedFrom.value = ''
-  appliedTo.value = ''
+
+  // Clear returns to the full current year, not all-time data.
+  setYearRange()
+
   showDateFilter.value = false
 }
 
@@ -596,6 +726,8 @@ async function loadDashboard() {
 
     if (productError) throw productError
     productCount.value = count || 0
+
+    buildNotifications()
   } catch (error: unknown) {
     console.error('Dashboard load failed:', error)
     loadError.value = error instanceof Error ? error.message : 'Could not load dashboard data.'
@@ -636,13 +768,144 @@ async function exportOverview() {
   }
 }
 
+function readLastSeen() {
+  try {
+    const saved = localStorage.getItem(LAST_SEEN_KEY)
+    if (saved) return saved
+  } catch {
+    // browser storage can be unavailable; fall back to "now"
+  }
+
+  // First time on this browser: existing orders count as already seen
+  const now = new Date().toISOString()
+  saveLastSeen(now)
+  return now
+}
+
+function saveLastSeen(value: string) {
+  try {
+    localStorage.setItem(LAST_SEEN_KEY, value)
+  } catch {
+    // ignore
+  }
+}
+
+function toNotification(order: DatabaseOrder): OrderNotification {
+  return {
+    id: order.id,
+    orderNumber: `ORD-${order.id.slice(0, 8).toUpperCase()}`,
+    total: toNumber(order.total),
+    createdAt: order.date_created || new Date().toISOString(),
+  }
+}
+
+function isUnread(item: OrderNotification) {
+  return new Date(item.createdAt).getTime() > new Date(lastSeen.value).getTime()
+}
+
+function timeAgo(value: string) {
+  const diff = Date.now() - new Date(value).getTime()
+  if (!Number.isFinite(diff) || diff < 60000) return 'Just now'
+
+  const minutes = Math.floor(diff / 60000)
+  if (minutes < 60) return `${minutes} min ago`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} hr ago`
+
+  return new Date(value).toLocaleDateString()
+}
+
+function markAllRead() {
+  const newest = notifications.value.reduce(
+    (max, item) => Math.max(max, new Date(item.createdAt).getTime()),
+    Date.now(),
+  )
+
+  lastSeen.value = new Date(newest).toISOString()
+  saveLastSeen(lastSeen.value)
+}
+
+function openNotification() {
+  markAllRead()
+  showNotifications.value = false
+  activeNav.value = 'Orders'
+}
+
+function buildNotifications() {
+  if (!newOrderAlerts.value) {
+    notifications.value = []
+    return
+  }
+
+  notifications.value = [...orders.value]
+    .filter((order) => order.date_created)
+    .sort((a, b) => new Date(b.date_created!).getTime() - new Date(a.date_created!).getTime())
+    .slice(0, MAX_NOTIFICATIONS)
+    .map(toNotification)
+}
+
+async function loadAlertPreference() {
+  try {
+    const { data } = await supabase.auth.getUser()
+    const meta = (data.user?.user_metadata ?? {}) as Record<string, any>
+    const saved = meta.notifications?.newOrder
+    if (typeof saved === 'boolean') newOrderAlerts.value = saved
+  } catch (error: unknown) {
+    console.warn('Could not read notification preference:', error)
+  }
+}
+
+function handleNewOrder(row: Record<string, unknown>) {
+  const id = String(row.id ?? '')
+  if (!id || orders.value.some((order) => order.id === id)) return
+
+  const order: DashboardOrder = {
+    id,
+    total: (row.total ?? null) as DatabaseOrder['total'],
+    status: (row.status ?? null) as string | null,
+    address: (row.address ?? null) as string | null,
+    date_created: (row.date_created ?? new Date().toISOString()) as string,
+    items: parseItems(row.items),
+  }
+
+  // Keep the overview numbers up to date
+  orders.value = [order, ...orders.value]
+
+  if (!newOrderAlerts.value) return
+
+  const item = toNotification(order)
+  notifications.value = [item, ...notifications.value].slice(0, MAX_NOTIFICATIONS)
+  notify(`New order ${item.orderNumber} – ${formatCurrency(item.total)}`)
+}
+
+function subscribeToNewOrders() {
+  ordersChannel = supabase
+    .channel('dashboard-new-orders')
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'orders' },
+      (payload) => handleNewOrder(payload.new as Record<string, unknown>),
+    )
+    .subscribe()
+}
+
 function notify(message: string) {
   notice.value = message
   snackbar.value = true
 }
 
-setMonthRange(selectedMonth.value)
-onMounted(loadDashboard)
+setYearRange()
+
+onMounted(async () => {
+  await loadAlertPreference()
+  await loadDashboard()
+  subscribeToNewOrders()
+})
+
+onBeforeUnmount(() => {
+  if (ordersChannel) supabase.removeChannel(ordersChannel)
+})
 </script>
 
 <style scoped>
@@ -702,4 +965,24 @@ h2 { font-size:23px; }
 @media(max-width:960px){.chart-grid,.lower-grid{grid-template-columns:1fr}.top-actions{flex-wrap:wrap;justify-content:flex-end}.search{width:180px}}
 @media(max-width:860px){.dashboard{display:block}.sidebar{position:static;width:100%;height:auto}.brand{height:94px;padding:16px}.brand-placeholder{width:55px;height:55px}.sidebar nav{display:flex;gap:5px;overflow:auto;padding:10px}.sidebar nav button{width:auto;min-width:max-content;min-height:43px;padding:0 12px;font-size:14px}.sidebar-bottom{display:none}.topbar{flex-direction:column;align-items:flex-start;gap:16px;height:auto;padding:22px}.top-actions{width:100%;justify-content:flex-start}.search{flex:1;width:auto}.page-body{padding:20px}.quick-actions{grid-template-columns:1fr 1fr}.chart-labels span:nth-child(even){display:none}}
 @media(max-width:540px){h1{font-size:24px}.top-actions .outline-button:last-child{display:none}.quick-actions,.stat-grid{grid-template-columns:1fr}.search{width:auto}.panel{padding:22px 16px}.top-product{grid-template-columns:38px 1fr}.top-product em{grid-column:2;text-align:left}.chart-y-labels{font-size:10px}.revenue-chart-wrap{grid-template-columns:52px 1fr}.chart-labels{margin-left:52px;font-size:10px}.order{padding:12px 0}.order-icon{width:40px;height:40px}}
+.bell-button { position:relative; display:grid; width:46px; height:46px; place-items:center; border-radius:11px; }
+.bell-button:hover { background:#f4f6f9; }
+.bell-badge { position:absolute; top:2px; right:1px; display:grid; min-width:20px; height:20px; padding:0 5px; place-items:center; border:2px solid #fff; border-radius:999px; background:#d1283a; color:#fff; font-size:11px; font-weight:700; }
+.notification-panel { width:340px; max-width:calc(100vw - 32px); max-height:440px; overflow-y:auto; padding:14px; border:1px solid #dfe5ec; border-radius:14px; background:#fff; box-shadow:0 8px 24px rgba(11,32,62,.12); scrollbar-width:none; }
+.notification-panel::-webkit-scrollbar { display:none; }
+.panel-label { margin:4px 0 8px; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.notification-empty { padding:24px 12px; color:#718096; text-align:center; }
+.notification-item { display:flex; align-items:center; gap:12px; width:100%; padding:10px 12px; border:0; border-radius:8px; background:transparent; color:#0a1830; text-align:left; }
+.notification-item + .notification-item { margin-top:2px; }
+.notification-item:hover { background:#f2f4f7; }
+.notification-item.unread { background:#fff5f6; }
+.notification-icon { display:grid; flex:0 0 auto; width:38px; height:38px; place-items:center; border-radius:10px; background:#fde9ed; color:#d42e40; }
+.notification-text { flex:1; min-width:0; }
+.notification-text strong,.notification-text small { display:block; }
+.notification-text strong { color:#0a1830; font-size:15px; font-weight:600; }
+.notification-item.unread .notification-text strong { color:#d42e40; }
+.notification-text small { margin-top:3px; color:#62738d; font-size:13px; }
+.panel-action { width:100%; height:40px; margin-top:14px; border:0; border-radius:10px; background:#d42e40; color:#fff; font-weight:700; }
+.panel-action:hover:not(:disabled) { background:#bd2636; }
+.unread-dot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; background:#d42e40; }
 </style>

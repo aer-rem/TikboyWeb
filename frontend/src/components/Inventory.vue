@@ -40,6 +40,8 @@
               :items="productOptions"
               label="Product"
               variant="outlined"
+              color="#d42e40"
+              hide-details
               :disabled="saving"
               @update:model-value="onProductChange"
             />
@@ -50,6 +52,8 @@
               label="New Product Name"
               placeholder="Example: Tikboy Tocino"
               variant="outlined"
+              color="#d42e40"
+              hide-details
               :disabled="saving"
             />
 
@@ -59,6 +63,8 @@
               :items="longganisaVariants"
               label="Category and Size"
               variant="outlined"
+              color="#d42e40"
+              hide-details
               :disabled="saving"
             />
 
@@ -68,6 +74,8 @@
               :items="embutidoSizes"
               label="Size"
               variant="outlined"
+              color="#d42e40"
+              hide-details
               :disabled="saving"
             />
 
@@ -77,11 +85,13 @@
               type="number"
               min="1"
               variant="outlined"
+              color="#d42e40"
+              hide-details
               :disabled="saving"
             />
 
             <v-btn
-              color="primary"
+              class="save-stock-btn"
               variant="flat"
               :loading="saving"
               @click="saveStock"
@@ -96,7 +106,7 @@
         </section>
       </v-expand-transition>
 
-      <v-progress-linear v-if="loading" color="primary" indeterminate />
+      <v-progress-linear v-if="loading" color="#d42e40" indeterminate />
 
       <div class="table-wrap">
         <table>
@@ -151,7 +161,7 @@
                   </span>
                 </div>
               </td>
-              <td class="stock-number">{{ group.totalStock }}</td>
+              <td class="stock-number">{{ group.hasVariants ? '' : group.totalStock }}</td>
               <td class="stock-number">{{ group.totalSold }}</td>
               <td>
                 <em
@@ -585,6 +595,74 @@ function mapProduct(row: SupabaseProduct): ProductRow {
   }
 }
 
+// Same label the storefront saves in orders.items, e.g. "Tikboy Longganisa [Regular, Big]"
+function orderLabel(item: ProductRow) {
+  const variant = [item.category, item.size].map((part) => part.trim()).filter(Boolean).join(', ')
+  return normalizeText(variant ? `${item.name} [${variant}]` : item.name)
+}
+
+type SoldLine = { key: string; base: string; productId: string; quantity: number }
+
+// Reads every order that is not cancelled, so Sold goes up as soon as a customer orders
+async function readSoldLines() {
+  const lines: SoldLine[] = []
+
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('status, items')
+      .range(from, from + 999)
+
+    if (error) throw error
+
+    const page = (data || []) as { status: string | null; items: unknown }[]
+
+    for (const order of page) {
+      if ((order.status || '').trim().toLowerCase() === 'cancelled') continue
+
+      let list: unknown = order.items
+      if (typeof list === 'string') {
+        try { list = JSON.parse(list) } catch { list = [] }
+      }
+      if (!Array.isArray(list)) continue
+
+      for (const entry of list) {
+        const item = (entry ?? {}) as Record<string, unknown>
+        const name = String(item.product_name ?? item.name ?? item.title ?? '')
+        const key = normalizeText(name)
+        if (!key) continue
+
+        lines.push({
+          key,
+          base: normalizeText(name.replace(/\s*[\[(].*$/, '')),
+          productId: String(item.product_id ?? item.productId ?? item.id ?? ''),
+          quantity: Number(item.quantity ?? item.qty) || 1,
+        })
+      }
+    }
+
+    if (page.length < 1000) return lines
+  }
+}
+
+// Finds the product an order line belongs to: exact label, then product id, then the name alone
+function matchProduct(line: SoldLine, products: ProductRow[]) {
+  const exact = products.find((product) => orderLabel(product) === line.key)
+  if (exact) return exact
+
+  const byId = line.productId && products.find((product) => product.id === line.productId)
+  if (byId) return byId
+
+  const sameName = products.filter(
+    (product) => normalizeText(product.name) === line.base || normalizeText(product.product_type) === line.base,
+  )
+  if (sameName.length === 1) return sameName[0]
+
+  // Product without a variant, but the order line carries one (e.g. "[Small]")
+  const noVariant = sameName.find((product) => !product.category && !product.size)
+  return noVariant || null
+}
+
 async function loadInventory() {
   loading.value = true
 
@@ -595,7 +673,22 @@ async function loadInventory() {
       .order('name')
 
     if (error) throw error
-    inventory.value = ((data || []) as SupabaseProduct[]).map(mapProduct)
+    const products = ((data || []) as SupabaseProduct[]).map(mapProduct)
+
+    // If the orders can't be read, keep the Sold numbers saved in the products table
+    try {
+      const lines = await readSoldLines()
+      for (const product of products) product.sold = 0
+      for (const line of lines) {
+        const match = matchProduct(line, products)
+        if (match) match.sold += line.quantity
+        else console.warn('No inventory product matches order item:', line.key)
+      }
+    } catch (soldError: unknown) {
+      console.error('Reading sold from orders failed:', soldError)
+    }
+
+    inventory.value = products
   } catch (error: unknown) {
     emit('notice', error instanceof Error ? error.message : 'Could not load inventory.')
   } finally {
@@ -1013,8 +1106,9 @@ onMounted(loadInventory)
   min-height: 132px;
   padding: 28px;
   border: 1px solid #e0e5ec;
-  border-radius: 18px;
+  border-radius: 20px;
   background: #fff;
+  box-shadow: 0 2px 3px rgba(11, 32, 62, 0.05);
 }
 
 .stat-card p {
@@ -1122,6 +1216,33 @@ onMounted(loadInventory)
   align-items: center;
 }
 
+/* Red field outlines, same as the edit dialog */
+:deep(.add-form .v-field__outline) {
+  --v-field-border-opacity: 1;
+  color: #d42e40;
+}
+
+:deep(.add-form .v-field__input),
+:deep(.add-form .v-label) {
+  font-weight: 600;
+}
+
+:deep(.add-form .v-label) { color: #8a8a8a; }
+
+.save-stock-btn {
+  height: 56px !important;
+  padding: 0 22px !important;
+  border-radius: 10px !important;
+  background: #d42e40 !important;
+  color: #fff !important;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.save-stock-btn:hover { background: #bd2636 !important; }
+
 /* Table */
 .table-wrap { overflow-x: auto; }
 
@@ -1139,16 +1260,14 @@ table {
 .col-actions { width: 14%; }
 
 th {
-  height: 52px;
+  height: 60px;
   padding: 0 12px;
   border-bottom: 1px solid #e1e6ec;
   background: #fafbfc;
-  color: #7c8ba1;
-  font-size: 12px;
+  color: #071b39;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.06em;
   text-align: left;
-  text-transform: uppercase;
   white-space: nowrap;
 }
 
@@ -1274,22 +1393,24 @@ td {
 
 em {
   display: inline-flex;
-  padding: 5px 10px;
-  border-radius: 20px;
-  font-size: 12px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  font-size: 14px;
   font-style: normal;
   font-weight: 600;
   white-space: nowrap;
 }
 
 .low {
-  background: #fff7be;
-  color: #d48900;
+  background: #fff7c9;
+  border: 1px solid #f8df69;
+  color: #c68b00;
 }
 
 .in-stock {
-  background: #d8fae5;
-  color: #008f3e;
+  background: #d9fae7;
+  border: 1px solid #a8efca;
+  color: #009a48;
 }
 
 .row-actions {
