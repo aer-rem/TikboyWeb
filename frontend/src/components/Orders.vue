@@ -38,10 +38,36 @@
           <button type="button" class="filter-reset" @click="resetFilter">Reset filter</button>
         </div>
       </v-menu>
-      <button @click="showDate = true">
-        <v-icon icon="mdi-calendar-blank-outline" />
-        Date Range
-      </button>
+
+      <v-menu v-model="showDate" :close-on-content-click="false" location="bottom start" offset="8">
+        <template #activator="{ props: menuProps }">
+          <button v-bind="menuProps" :class="{ selected: dateActive }">
+            <v-icon icon="mdi-calendar-blank-outline" />
+            {{ dateLabel }}
+            <v-icon :icon="showDate ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
+          </button>
+        </template>
+
+        <div class="filter-menu date-menu">
+          <p class="filter-label">Date range</p>
+
+          <label class="date-field">
+            <span>From</span>
+            <input v-model="dateFrom" type="date" :max="dateTo || undefined" />
+          </label>
+
+          <label class="date-field">
+            <span>To</span>
+            <input v-model="dateTo" type="date" :min="dateFrom || undefined" />
+          </label>
+
+          <p v-if="dateFrom && dateTo && dateFrom > dateTo" class="date-warning">
+            The From date is after the To date.
+          </p>
+
+          <button type="button" class="filter-reset" @click="resetDates">Reset dates</button>
+        </div>
+      </v-menu>
     </div>
 
     <v-progress-linear v-if="loading" color="primary" indeterminate />
@@ -127,6 +153,54 @@
       </table>
     </div>
 
+    <v-dialog v-model="showDetails" max-width="560">
+      <v-card v-if="detailOrder" class="details-card" theme="light">
+        <div class="details-header">
+          <div>
+            <h3>Order {{ detailOrder.orderNumber }}</h3>
+            <small>{{ detailOrder.dateTime }}</small>
+          </div>
+          <span :class="['status', detailOrder.status]">
+            <v-icon :icon="statusIcon(detailOrder.status)" size="16" />
+            {{ detailOrder.status }}
+          </span>
+        </div>
+
+        <div class="details-body">
+          <div class="details-grid">
+            <div>
+              <p class="filter-label">Customer</p>
+              <strong>{{ detailOrder.customerName }}</strong>
+            </div>
+            <div>
+              <p class="filter-label">{{ detailOrder.status === 'delivered' ? 'Delivered by' : 'Assigned rider' }}</p>
+              <strong>{{ detailOrder.riderName }}</strong>
+            </div>
+            <div class="wide">
+              <p class="filter-label">Delivery address</p>
+              <strong>{{ detailOrder.address }}</strong>
+            </div>
+          </div>
+
+          <p class="filter-label">Items</p>
+          <div class="details-items">
+            <div v-for="item in detailOrder.items" :key="item.id" class="details-item">
+              <span>{{ item.quantity }}× {{ item.name }}</span>
+              <b>{{ formatCurrency(item.quantity * item.price) }}</b>
+            </div>
+            <p v-if="!detailOrder.items.length" class="details-none">No items saved for this order.</p>
+          </div>
+
+          <div class="details-total">
+            <span>Total</span>
+            <strong>{{ detailOrder.total }}</strong>
+          </div>
+
+          <button type="button" class="filter-reset" @click="showDetails = false">Close</button>
+        </div>
+      </v-card>
+    </v-dialog>
+
     <v-dialog v-model="showDelete" max-width="420" :persistent="deleting">
       <v-card class="date-dialog">
         <v-card-title>Delete order {{ deleteTarget?.orderNumber }}?</v-card-title>
@@ -135,21 +209,6 @@
           <v-spacer />
           <v-btn :disabled="deleting" @click="showDelete = false">Cancel</v-btn>
           <v-btn class="red-action" variant="flat" :loading="deleting" @click="confirmDelete">Delete</v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
-
-    <v-dialog v-model="showDate" max-width="420">
-      <v-card class="date-dialog">
-        <v-card-title>Date Range</v-card-title>
-        <v-card-text>
-          <v-text-field v-model="dateFrom" label="From" type="date" variant="outlined" />
-          <v-text-field v-model="dateTo" label="To" type="date" variant="outlined" />
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn :disabled="loading" @click="showDate = false">Cancel</v-btn>
-          <v-btn class="red-action" variant="flat" :loading="loading" @click="applyDate">Apply</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -167,6 +226,8 @@ type OrderRow = {
   address: string | null
   items?: unknown
   date_created: string | null
+  user_id?: string | null
+  rider_id?: string | null
 }
 
 type OrderItem = {
@@ -181,6 +242,10 @@ type Order = {
   orderNumber: string
   date: string
   createdAt: string
+  dateTime: string
+  userId: string
+  riderId: string
+  riderName: string
   customerName: string
   email: string | null
   address: string
@@ -201,6 +266,8 @@ const sortOrder = ref<'newest' | 'oldest'>('newest')
 const showDelete = ref(false)
 const deleting = ref(false)
 const deleteTarget = ref<Order | null>(null)
+const showDetails = ref(false)
+const detailOrder = ref<Order | null>(null)
 
 const statusOptions = [
   { value: 'all', label: 'All' },
@@ -223,6 +290,27 @@ function isDeliveredGroup(status: string) {
 const showDate = ref(false)
 const dateFrom = ref('')
 const dateTo = ref('')
+
+const dateActive = computed(() => Boolean(dateFrom.value || dateTo.value))
+
+function shortDate(value: string) {
+  const date = new Date(`${value}T00:00:00`)
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+}
+
+const dateLabel = computed(() => {
+  if (dateFrom.value && dateTo.value) return `${shortDate(dateFrom.value)} – ${shortDate(dateTo.value)}`
+  if (dateFrom.value) return `From ${shortDate(dateFrom.value)}`
+  if (dateTo.value) return `Until ${shortDate(dateTo.value)}`
+  return 'Date Range'
+})
+
+function resetDates() {
+  dateFrom.value = ''
+  dateTo.value = ''
+}
 
 const filteredOrders = computed(() => {
   let list = orders.value
@@ -362,6 +450,12 @@ function mapOrder(row: OrderRow): Order {
     orderNumber,
     date,
     createdAt: row.date_created || '',
+    dateTime: row.date_created
+      ? new Date(row.date_created).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+      : '—',
+    userId: row.user_id || '',
+    riderId: row.rider_id || '',
+    riderName: row.rider_id ? 'Rider (name not found)' : 'Not assigned yet',
     customerName,
     email: null,
     address: row.address || 'No address',
@@ -376,17 +470,24 @@ async function loadOrders() {
   loading.value = true
 
   try {
-    const { data, error } = await supabase
-      .from('orders')
-      .select('id, total, status, address, items, date_created')
-      .order('date_created', { ascending: false })
+    const readOrders = (columns: string) =>
+      supabase.from('orders').select(columns).order('date_created', { ascending: false })
 
-    if (error) {
-      console.error('Supabase orders error:', error)
-      throw error
+    let result = await readOrders('id, total, status, address, items, date_created, user_id, rider_id')
+
+    // Works even if user_id / rider_id don't exist yet
+    if (result.error?.code === '42703') {
+      result = await readOrders('id, total, status, address, items, date_created')
     }
 
-    orders.value = ((data || []) as OrderRow[]).map(mapOrder)
+    if (result.error) {
+      console.error('Supabase orders error:', result.error)
+      throw result.error
+    }
+
+    const mapped = ((result.data || []) as unknown as OrderRow[]).map(mapOrder)
+    await attachNames(mapped)
+    orders.value = mapped
   } catch (error: unknown) {
     const message =
       (error as { message?: string })?.message ?? 'Could not load orders.'
@@ -394,6 +495,41 @@ async function loadOrders() {
     emit('notice', message)
   } finally {
     loading.value = false
+  }
+}
+
+// Looks up customer and rider names in the profiles table
+async function attachNames(list: Order[]) {
+  const ids = [...new Set(list.flatMap((o) => [o.userId, o.riderId]).filter(Boolean))]
+  if (!ids.length) return
+
+  try {
+    const names = new Map<string, string>()
+
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, full_name')
+        .in('id', ids.slice(i, i + 100))
+
+      if (error) throw error
+      for (const row of (data || []) as { id: string; full_name: string | null }[]) {
+        if (row.full_name?.trim()) names.set(row.id, row.full_name.trim())
+      }
+    }
+
+    for (const order of list) {
+      const customer = names.get(order.userId)
+      if (customer) {
+        order.customerName = customer
+        order.initial = customer.charAt(0).toUpperCase()
+      }
+      const rider = names.get(order.riderId)
+      if (rider) order.riderName = rider
+    }
+  } catch (error: unknown) {
+    // Names are optional: the table still works without them
+    console.error('Loading names failed:', error)
   }
 }
 
@@ -514,12 +650,8 @@ async function markDelivered(order: Order) {
 }
 
 function openOrder(order: Order) {
-  emit('notice', `Viewing order ${order.orderNumber}`)
-}
-
-function applyDate() {
-  showDate.value = false
-  emit('notice', 'Date range applied.')
+  detailOrder.value = order
+  showDetails.value = true
 }
 
 onMounted(loadOrders)
@@ -806,6 +938,148 @@ td small {
 
 .filter-reset:hover {
   background: #bd2636;
+}
+
+/* Date range dropdown */
+.date-menu { min-width: 260px; }
+
+.date-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.date-field span {
+  color: #355173;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.date-field input {
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid #d0d9e4;
+  border-radius: 10px;
+  background: #fff;
+  color: #0a1830;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.date-field input:focus {
+  border-color: #d42e40;
+  outline: none;
+}
+
+.date-warning {
+  margin: 0 0 4px;
+  color: #d42e40;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Order details dialog */
+.details-card {
+  overflow: hidden;
+  border-radius: 20px;
+}
+
+.details-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 24px;
+  background: #d9323f;
+  color: #fff;
+}
+
+.details-header h3 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.details-header small {
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 14px;
+}
+
+.details-header .status {
+  background: #fff;
+}
+
+.details-body {
+  padding: 22px 24px 24px;
+}
+
+.details-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px 20px;
+  margin-bottom: 22px;
+}
+
+.details-grid .wide {
+  grid-column: 1 / -1;
+}
+
+.details-grid strong {
+  color: #081d3d;
+  font-size: 16px;
+}
+
+.details-body .filter-label {
+  margin: 0 0 6px;
+}
+
+.details-items {
+  margin-bottom: 16px;
+  padding: 6px 14px;
+  border: 1px solid #dfe5ec;
+  border-radius: 12px;
+  background: #fafbfc;
+}
+
+.details-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid #e8ecf1;
+  color: #2f496b;
+  font-size: 15px;
+}
+
+.details-item:last-child {
+  border-bottom: 0;
+}
+
+.details-item b {
+  color: #081d3d;
+  white-space: nowrap;
+}
+
+.details-none {
+  margin: 10px 0;
+  color: #62738d;
+}
+
+.details-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+  color: #355173;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.details-total strong {
+  color: #d52d40;
+  font-size: 24px;
 }
 
 /* Empty state */

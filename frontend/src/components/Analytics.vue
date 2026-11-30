@@ -70,11 +70,55 @@
         </div>
       </article>
     </div>
+
+    <article class="panel forecast-panel">
+      <div class="forecast-head">
+        <div>
+          <h2>Income Forecast</h2>
+          <p class="period">Prediction for {{ nextMonthLabel }}, based on delivered orders</p>
+        </div>
+        <span :class="['forecast-badge', forecastLevel]">{{ forecastBadge }}</span>
+      </div>
+
+      <div class="forecast-grid">
+        <div class="forecast-main">
+          <span>Predicted income</span>
+          <strong>{{ forecast ? formatCurrency(forecast.value) : 'Not enough data yet' }}</strong>
+          <small v-if="forecast">
+            Likely between {{ formatCurrency(forecast.low) }} and {{ formatCurrency(forecast.high) }}
+          </small>
+          <small v-else>Needs {{ MIN_ROUGH }} completed months of delivered orders.</small>
+        </div>
+
+        <div class="forecast-progress">
+          <span>Data collected</span>
+          <strong>{{ monthsOfData }} of {{ MIN_GOOD }} months</strong>
+          <div class="progress-track"><i :style="{ width: progressPercent + '%' }" /></div>
+          <small>{{ progressNote }}</small>
+        </div>
+      </div>
+
+      <div class="chat">
+        <p class="chat-title">Ask the forecast assistant</p>
+
+        <div ref="chatBox" class="chat-messages">
+          <div v-for="(message, index) in chatMessages" :key="index" :class="['chat-bubble', message.role]">
+            {{ message.text }}
+          </div>
+        </div>
+
+        <div class="chat-chips">
+          <button v-for="question in QUESTIONS" :key="question.id" type="button" @click="ask(question)">
+            {{ question.label }}
+          </button>
+        </div>
+      </div>
+    </article>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 
 type OrderRow = {
@@ -108,7 +152,29 @@ function categoryColor(index: number) {
   return CATEGORY_COLORS[index % CATEGORY_COLORS.length]
 }
 
+type RevenueMonth = { key: string; label: string; revenue: number }
+type ChatMessage = { role: 'user' | 'bot'; text: string }
+
+// The forecast needs completed months only. 3 months gives a rough guess, 6 a trend-based one.
+const MIN_ROUGH = 3
+const MIN_GOOD = 6
+
+const QUESTIONS = [
+  { id: 'next', label: "Predict next month's income" },
+  { id: 'trend', label: 'Is my income going up or down?' },
+  { id: 'best', label: 'Which month earned the most?' },
+  { id: 'how', label: 'How does this work?' },
+]
+
 const loading = ref(false)
+const revenueHistory = ref<RevenueMonth[]>([])
+const chatBox = ref<HTMLElement | null>(null)
+const chatMessages = ref<ChatMessage[]>([
+  {
+    role: 'bot',
+    text: 'Hi! I predict next month\'s income from your past delivered orders. Pick a question below.',
+  },
+])
 const monthly = ref<MonthPoint[]>([])
 const categoryData = ref<{ name: string; value: number }[]>([])
 const summary = ref<{ label: string; value: string; color: string }[]>([])
@@ -195,6 +261,122 @@ const categoryMax = computed(() =>
 )
 const categoryTicks = computed(() => axisTicks(categoryMax.value, false))
 
+/* ---------- forecast (runs in the browser, free, no outside service) ---------- */
+
+function mean(values: number[]) {
+  return values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : 0
+}
+
+const monthsOfData = computed(() => revenueHistory.value.length)
+
+const forecastLevel = computed<'none' | 'rough' | 'good'>(() =>
+  monthsOfData.value >= MIN_GOOD ? 'good' : monthsOfData.value >= MIN_ROUGH ? 'rough' : 'none',
+)
+
+const forecastBadge = computed(
+  () => ({ none: 'Collecting data', rough: 'Rough estimate', good: 'Trend-based estimate' })[forecastLevel.value],
+)
+
+const progressPercent = computed(() => Math.min(100, Math.round((monthsOfData.value / MIN_GOOD) * 100)))
+
+const progressNote = computed(() => {
+  if (forecastLevel.value === 'good') return 'Enough history for a trend. It keeps improving as months are added.'
+  if (forecastLevel.value === 'rough') return `Rough guess for now. ${MIN_GOOD - monthsOfData.value} more month(s) for a trend-based one.`
+  return `${MIN_ROUGH - monthsOfData.value} more month(s) until the first rough guess.`
+})
+
+const nextMonthLabel = computed(() => {
+  const now = new Date()
+  return monthLabel(new Date(now.getFullYear(), now.getMonth() + 1, 1))
+})
+
+const forecast = computed(() => {
+  const values = revenueHistory.value.slice(-12).map((month) => month.revenue)
+  const n = values.length
+
+  if (n < MIN_ROUGH) return null
+
+  const recentAverage = mean(values.slice(-3))
+  let value = recentAverage
+  let spread = Math.sqrt(mean(values.map((v) => (v - mean(values)) ** 2)))
+
+  if (n >= MIN_GOOD) {
+    // Straight line through the past months, blended with the recent average to stay calm
+    const xMean = (n - 1) / 2
+    const yMean = mean(values)
+    let top = 0
+    let bottom = 0
+
+    values.forEach((y, i) => {
+      top += (i - xMean) * (y - yMean)
+      bottom += (i - xMean) ** 2
+    })
+
+    const slope = bottom ? top / bottom : 0
+    const intercept = yMean - slope * xMean
+
+    value = Math.max(0, (intercept + slope * n + recentAverage) / 2)
+    spread = Math.sqrt(mean(values.map((y, i) => (y - (intercept + slope * i)) ** 2)))
+  }
+
+  return { value, low: Math.max(0, value - spread), high: value + spread }
+})
+
+function trendAnswer() {
+  const values = revenueHistory.value.map((month) => month.revenue)
+
+  if (values.length < 2) return 'I need at least 2 completed months to tell if income is going up or down.'
+
+  const size = values.length >= MIN_GOOD ? 3 : 1
+  const recent = mean(values.slice(-size))
+  const before = mean(values.slice(-size * 2, -size))
+  const window = size === 3 ? 'the last 3 months compared with the 3 before' : 'last month compared with the month before'
+
+  if (!before) return `Income started recently, so there is nothing earlier to compare with yet.`
+
+  const change = ((recent - before) / before) * 100
+
+  return Math.abs(change) < 1
+    ? `Income is about the same (${window}).`
+    : `Income is going ${change > 0 ? 'up' : 'down'} by about ${Math.abs(change).toFixed(1)}% (${window}).`
+}
+
+function answerFor(id: string) {
+  const months = revenueHistory.value
+
+  if (id === 'next') {
+    if (!forecast.value) {
+      return `I only have ${months.length} completed month(s) of delivered orders. I need ${MIN_ROUGH} for a first rough guess and ${MIN_GOOD} for a trend-based one.`
+    }
+
+    const { value, low, high } = forecast.value
+    const caution =
+      forecastLevel.value === 'rough'
+        ? ` This is a rough guess from only ${months.length} months, so don't rely on it yet.`
+        : ` This follows the trend of your last ${Math.min(months.length, 12)} months.`
+
+    return `For ${nextMonthLabel.value} I expect about ${formatCurrency(value)}, most likely between ${formatCurrency(low)} and ${formatCurrency(high)}.${caution}`
+  }
+
+  if (id === 'trend') return trendAnswer()
+
+  if (id === 'best') {
+    if (!months.length) return 'No completed month with delivered orders yet.'
+    const best = months.reduce((top, month) => (month.revenue > top.revenue ? month : top))
+    return `${best.label} earned the most so far: ${formatCurrency(best.revenue)}.`
+  }
+
+  return `I add up the money from delivered orders for each finished month (the current month is left out because it isn't complete). With ${MIN_ROUGH}+ months I average the latest ones. With ${MIN_GOOD}+ months I also follow the trend line. Add more months and the guess gets better. Seasons like Christmas need about a year of data.`
+}
+
+async function ask(question: { id: string; label: string }) {
+  chatMessages.value.push({ role: 'user', text: question.label })
+  chatMessages.value.push({ role: 'bot', text: answerFor(question.id) })
+
+  await nextTick()
+  if (chatBox.value) chatBox.value.scrollTop = chatBox.value.scrollHeight
+}
+
 /* ---------- data ---------- */
 
 async function loadAnalytics() {
@@ -278,6 +460,27 @@ async function loadAnalytics() {
       .sort((a, b) => b.value - a.value)
       .slice(0, 6)
 
+    // Money per finished month (delivered orders), starting from the first month with sales
+    const revenueByKey = new Map<string, number>()
+    for (const order of delivered) {
+      const key = monthKey(new Date(order.date_created!))
+      revenueByKey.set(key, (revenueByKey.get(key) || 0) + (Number(order.total) || 0))
+    }
+
+    const lastFinishedKey = monthKey(new Date(now.getFullYear(), now.getMonth() - 1, 1))
+    const firstKey = Array.from(revenueByKey.keys()).filter((key) => (revenueByKey.get(key) || 0) > 0).sort()[0]
+    const history: RevenueMonth[] = []
+
+    if (firstKey && firstKey <= lastFinishedKey) {
+      const [startYear, startMonth] = firstKey.split('-').map(Number)
+
+      for (let cursor = new Date(startYear, startMonth - 1, 1); monthKey(cursor) <= lastFinishedKey; cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1)) {
+        history.push({ key: monthKey(cursor), label: monthLabel(cursor), revenue: revenueByKey.get(monthKey(cursor)) || 0 })
+      }
+    }
+
+    revenueHistory.value = history
+
     // Monthly summary: current month compared with the month before
     const previousKey = monthKey(new Date(now.getFullYear(), now.getMonth() - 1, 1))
     let revenueNow = 0
@@ -335,4 +538,30 @@ onMounted(loadAnalytics)
 .empty-note { margin: 24px 0 0; color: #68768b; font-size: 15px; }
 .period { margin: 6px 0 0; color: #68768b; font-size: 14px; }
 .category-row > div { background: linear-gradient(to right, #e8ebef 1px, transparent 1px) 0 0 / 25% 100% repeat-x; border-left: 2px solid #8f9bae; }
+
+.forecast-panel { margin-top:29px; padding:34px 30px; }
+.forecast-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+.forecast-badge { padding:6px 12px; border-radius:999px; background:#f1f3f6; color:#355173; font-size:13px; font-weight:700; white-space:nowrap; }
+.forecast-badge.rough { background:#fff7c9; color:#b47b00; }
+.forecast-badge.good { background:#d9fae7; color:#009a48; }
+.forecast-grid { display:grid; grid-template-columns:1.2fr 1fr; gap:20px; margin-top:24px; }
+.forecast-main,.forecast-progress { padding:20px; border-radius:17px; }
+.forecast-main { background:#fff1f2; }
+.forecast-progress { background:#f6f8fa; }
+.forecast-main span,.forecast-progress span { display:block; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.forecast-main strong { display:block; margin-top:8px; color:#d1283a; font-size:32px; }
+.forecast-progress strong { display:block; margin-top:8px; color:#071d3d; font-size:22px; }
+.forecast-main small,.forecast-progress small { display:block; margin-top:8px; color:#60708a; font-size:13px; }
+.progress-track { height:10px; margin-top:12px; overflow:hidden; border-radius:10px; background:#dfe6ee; }
+.progress-track i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#b3202f,#e5505e); transition:width .3s ease; }
+.chat { margin-top:26px; padding-top:22px; border-top:1px solid #e8ecf1; }
+.chat-title { margin:0 0 12px; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.chat-messages { display:flex; flex-direction:column; gap:10px; max-height:260px; overflow-y:auto; padding:4px 2px; }
+.chat-bubble { max-width:82%; padding:11px 15px; border-radius:14px; font-size:15px; line-height:1.5; }
+.chat-bubble.bot { align-self:flex-start; border:1px solid #dfe5ec; background:#fff; color:#0a1830; }
+.chat-bubble.user { align-self:flex-end; background:#d42e40; color:#fff; }
+.chat-chips { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+.chat-chips button { height:40px; padding:0 16px; border:1px solid #d0d9e4; border-radius:999px; background:#fff; color:#0a1830; font:inherit; font-size:14px; font-weight:600; cursor:pointer; }
+.chat-chips button:hover { border-color:#d42e40; background:#fff5f6; color:#d42e40; }
+@media(max-width:860px){ .forecast-grid { grid-template-columns:1fr; } .chat-bubble { max-width:100%; } .forecast-head { flex-direction:column; } }
 </style>

@@ -10,101 +10,11 @@
     <article class="inventory-panel">
       <header class="panel-header">
         <h2>Inventory Status</h2>
-        <button class="add-stock-btn" :class="{ active: showAdd }" @click="toggleAdd">
-          <v-icon :icon="showAdd ? 'mdi-close' : 'mdi-plus'" />
-          {{ showAdd ? 'Close' : 'Add Stock' }}
+        <button class="add-stock-btn" @click="openAdd">
+          <v-icon icon="mdi-plus" />
+          Add Stock
         </button>
       </header>
-
-      <v-expand-transition>
-        <section v-if="showAdd" class="add-panel">
-          <div class="add-panel-header">
-            <div>
-              <h3>{{ stockMode === 'reduce' ? 'Reduce Stock' : 'Add Stock' }}</h3>
-              <p>
-                {{
-                  stockMode === 'reduce'
-                    ? 'Select a product variant and enter the quantity to remove.'
-                    : 'Select an existing product variant to restock, or create a new product.'
-                }}
-              </p>
-            </div>
-            <button class="close-button" aria-label="Close add stock form" @click="showAdd = false">
-              <v-icon icon="mdi-close" />
-            </button>
-          </div>
-
-          <div class="add-form">
-            <v-select
-              v-model="restockTarget"
-              :items="productOptions"
-              label="Product"
-              variant="outlined"
-              color="#d42e40"
-              hide-details
-              :disabled="saving"
-              @update:model-value="onProductChange"
-            />
-
-            <v-text-field
-              v-if="isAddingNewProduct"
-              v-model="newProductName"
-              label="New Product Name"
-              placeholder="Example: Tikboy Tocino"
-              variant="outlined"
-              color="#d42e40"
-              hide-details
-              :disabled="saving"
-            />
-
-            <v-select
-              v-if="restockTarget === LONGGANISA_PRODUCT"
-              v-model="restockVariant"
-              :items="longganisaVariants"
-              label="Category and Size"
-              variant="outlined"
-              color="#d42e40"
-              hide-details
-              :disabled="saving"
-            />
-
-            <v-select
-              v-if="restockTarget === EMBUTIDO_PRODUCT"
-              v-model="restockVariant"
-              :items="embutidoSizes"
-              label="Size"
-              variant="outlined"
-              color="#d42e40"
-              hide-details
-              :disabled="saving"
-            />
-
-            <v-text-field
-              v-model="restockQty"
-              label="Quantity to Add"
-              type="number"
-              min="1"
-              variant="outlined"
-              color="#d42e40"
-              hide-details
-              :disabled="saving"
-            />
-
-            <v-btn
-              class="save-stock-btn"
-              variant="flat"
-              :loading="saving"
-              @click="saveStock"
-            >
-              <v-icon
-                :icon="stockMode === 'reduce' ? 'mdi-minus' : 'mdi-content-save'"
-                start
-              />
-              {{ stockMode === 'reduce' ? 'Reduce Stock' : 'Add Stock' }}
-            </v-btn>
-          </div>
-        </section>
-      </v-expand-transition>
 
       <v-progress-linear v-if="loading" color="#d42e40" indeterminate />
 
@@ -120,7 +30,7 @@
           <thead>
             <tr>
               <th>Product</th>
-              <th class="numeric">Stock</th>
+              <th class="numeric">Stock per dozen</th>
               <th class="numeric">Sold</th>
               <th>Status</th>
               <th class="actions-head">Actions</th>
@@ -218,128 +128,387 @@
       </div>
     </article>
 
-    <!-- EDIT PRODUCT -->
-    <v-dialog v-model="showEdit" max-width="450">
-      <v-card class="edit-dialog" theme="light">
-        <div class="dialog-header">Edit Product: {{ editLabel }}</div>
+    <!-- ADD STOCK SLIDE-IN PANEL -->
+    <Teleport to="body">
+      <v-theme-provider theme="light">
+      <Transition name="panel-fade">
+        <div v-if="showAdd" class="panel-overlay" @click="closeAdd" />
+      </Transition>
 
-        <div class="dialog-body">
-          <v-file-input
-            v-model="editForm.imageFile"
-            label="Add Image"
-            accept="image/png,image/jpeg,image/webp"
-            prepend-icon=""
-            variant="outlined"
-            density="comfortable"
-            hide-details
-            :disabled="saving"
-            @update:model-value="previewSelectedImage"
-          />
+      <Transition name="panel-slide">
+        <aside v-if="showAdd" class="add-drawer" role="dialog" aria-label="Add stock">
+          <header class="drawer-header">
+            <div>
+              <h3>Add Stock</h3>
+              <p>Restock a product, or create a new one.</p>
+            </div>
+            <button class="drawer-close" type="button" aria-label="Close add stock panel" @click="closeAdd">
+              <v-icon icon="mdi-close" />
+            </button>
+          </header>
 
-          <div v-if="imagePreviewUrl" class="image-preview">
-            <img :src="imagePreviewUrl" alt="Selected product preview" />
-          </div>
+          <div class="drawer-body">
+            <div class="mode-switch">
+              <button type="button" :class="{ active: !newMode }" :disabled="saving" @click="setMode(false)">
+                Existing product
+              </button>
+              <button type="button" :class="{ active: newMode }" :disabled="saving" @click="setMode(true)">
+                New product
+              </button>
+            </div>
 
-          <button
-            v-if="editForm.image || imagePreviewUrl"
-            class="remove-image-link"
-            type="button"
-            :disabled="saving"
-            @click="removeProductImage(getCurrentEditProduct()!)"
-          >
-            Remove Image
-          </button>
-
-          <v-text-field
-            v-model="editForm.category"
-            label="Category"
-            variant="outlined"
-            density="comfortable"
-            hide-details
-            :disabled="saving"
-          />
-
-          <v-text-field
-            v-model="editForm.size"
-            label="Size"
-            variant="outlined"
-            density="comfortable"
-            hide-details
-            :disabled="saving"
-          />
-
-          <v-textarea
-            v-model="editForm.description"
-            label="Description"
-            variant="outlined"
-            rows="4"
-            hide-details
-            :disabled="saving"
-          />
-
-          <v-text-field
-            v-model="editForm.price"
-            label="Price"
-            type="number"
-            step="0.01"
-            min="0"
-            variant="outlined"
-            density="comfortable"
-            hide-details
-            :disabled="saving"
-          />
-
-          <div class="stock-row">
-            <div class="stock-box">
-              <span>Current Stock:</span>
-              <input
-                v-model.number="editForm.stock"
-                type="number"
-                min="0"
+            <div v-if="newMode" class="pick-field">
+              <p class="pick-caption">Product Name</p>
+              <v-text-field
+                v-model="newName"
+                placeholder="Example: Tikboy Tocino"
+                aria-label="Product name"
+                variant="outlined"
+                density="comfortable"
+                color="#d42e40"
+                hide-details
                 :disabled="saving"
               />
             </div>
 
-            <button
-              class="stock-btn"
-              type="button"
-              aria-label="Decrease stock"
-              :disabled="saving"
-              @click="changeEditStock(-1)"
-            >
-              -
-            </button>
-            <button
-              class="stock-btn"
-              type="button"
-              aria-label="Increase stock"
-              :disabled="saving"
-              @click="changeEditStock(1)"
-            >
-              +
-            </button>
+            <template v-for="field in dropdownFields" :key="field.key">
+              <div class="pick-field">
+                <p class="pick-caption">{{ field.label }}</p>
+
+                <v-menu
+                  location="bottom start"
+                  offset="6"
+                  :model-value="openMenu === field.key"
+                  @update:model-value="setMenu(field.key, $event)"
+                >
+                  <template #activator="{ props: menuProps }">
+                    <button
+                      v-bind="menuProps"
+                      type="button"
+                      :disabled="saving || field.disabled"
+                      :class="['pick-button', { selected: field.value }]"
+                    >
+                      <span class="pick-value">{{ field.value || field.placeholder }}</span>
+                      <v-icon :icon="openMenu === field.key ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
+                    </button>
+                  </template>
+
+                  <div class="pick-menu">
+                    <p class="filter-label">{{ field.title }}</p>
+
+                    <button
+                      v-if="field.optional"
+                      type="button"
+                      :class="['filter-option', { active: !field.value }]"
+                      @click="choose(field.key, '')"
+                    >
+                      <span>None</span>
+                      <v-icon v-if="!field.value" icon="mdi-check" size="18" />
+                    </button>
+
+                    <div v-for="option in field.options" :key="option" class="option-row">
+                      <button
+                        type="button"
+                        :class="['filter-option', { active: field.value === option, 'add-option': option === NEW_CATEGORY || option === NEW_SIZE }]"
+                        @click="choose(field.key, option)"
+                      >
+                        <span>{{ option }}</span>
+                        <v-icon v-if="field.value === option" icon="mdi-check" size="18" />
+                      </button>
+
+                      <button
+                        v-if="field.key === 'category' && newMode && option !== NEW_CATEGORY"
+                        type="button"
+                        class="option-remove"
+                        title="Remove this category"
+                        :aria-label="`Remove category ${option}`"
+                        @click.stop="askRemoveCategory(option)"
+                      >
+                        <v-icon icon="mdi-trash-can-outline" size="18" />
+                      </button>
+                    </div>
+                  </div>
+                </v-menu>
+              </div>
+
+              <div v-if="field.key === 'category' && categoryChoice === NEW_CATEGORY" class="pick-field">
+                <p class="pick-caption">New Category Name</p>
+                <v-text-field
+                  v-model="newCategoryText"
+                  placeholder="Example: Garlic"
+                  aria-label="New category name"
+                  variant="outlined"
+                  density="comfortable"
+                  color="#d42e40"
+                  hide-details
+                  :disabled="saving"
+                />
+              </div>
+
+              <div v-if="field.key === 'size' && sizeChoice === NEW_SIZE" class="pick-field">
+                <p class="pick-caption">New Size</p>
+                <v-text-field
+                  v-model="newSizeText"
+                  placeholder="Example: Jumbo"
+                  aria-label="New size"
+                  variant="outlined"
+                  density="comfortable"
+                  color="#d42e40"
+                  hide-details
+                  :disabled="saving"
+                />
+              </div>
+            </template>
+
+            <div class="pick-field">
+              <p class="pick-caption">{{ priceNeeded ? 'Description' : 'Description - only for new items' }}</p>
+              <v-textarea
+                v-model="newDescription"
+                :placeholder="priceNeeded ? 'Describe the product' : 'Not needed'"
+                aria-label="Description"
+                variant="outlined"
+                color="#d42e40"
+                rows="3"
+                hide-details
+                :disabled="saving || !priceNeeded"
+              />
+            </div>
+
+            <div class="pick-field">
+              <p class="pick-caption">{{ priceNeeded ? 'Price (₱)' : 'Price (₱) - only for new items' }}</p>
+              <v-text-field
+                v-model="newPrice"
+                :placeholder="priceNeeded ? '0.00' : 'Not needed'"
+                aria-label="Price"
+                type="number"
+                min="0"
+                step="0.01"
+                variant="outlined"
+                density="comfortable"
+                color="#d42e40"
+                hide-details
+                :disabled="saving || !priceNeeded"
+              />
+            </div>
+
+            <div class="pick-field">
+              <p class="pick-caption">{{ willCreate ? 'Starting Quantity' : 'Quantity to Add' }}</p>
+              <v-text-field
+                v-model="restockQty"
+                aria-label="Quantity"
+                type="number"
+                min="1"
+                variant="outlined"
+                density="comfortable"
+                color="#d42e40"
+                hide-details
+                :disabled="saving"
+              />
+            </div>
+
+            <p v-if="panelNote" class="drawer-note">{{ panelNote }}</p>
           </div>
+
+          <footer class="drawer-footer">
+            <button class="cancel-btn" type="button" :disabled="saving" @click="closeAdd">Cancel</button>
+            <v-btn class="save-stock-btn" variant="flat" :loading="saving" @click="saveStock">
+              <v-icon icon="mdi-content-save" start />
+              {{ willCreate ? (targetGroup ? 'Add Variant' : 'Create Product') : 'Add Stock' }}
+            </v-btn>
+          </footer>
+        </aside>
+      </Transition>
+      </v-theme-provider>
+    </Teleport>
+
+    <!-- REMOVE CATEGORY CONFIRMATION -->
+    <v-dialog v-model="showRemoveCategory" max-width="440" :persistent="removing">
+      <v-card class="edit-dialog" theme="light">
+        <div class="dialog-header">Remove category: {{ categoryToRemove }}?</div>
+
+        <div class="dialog-body delete-body">
+          <p class="remove-text">
+            {{ removeAffected.length }}
+            {{ removeAffected.length === 1 ? 'product uses' : 'products use' }}
+            this category. Their category will be cleared. No products are deleted.
+          </p>
+          <p class="remove-text">
+            Past orders still list these products with the old category, so their Sold count may stop matching.
+          </p>
 
           <div class="dialog-actions">
-            <button class="red-btn" type="button" :disabled="saving" @click="closeEdit">
-              Cancel
+            <button class="red-btn" type="button" :disabled="removing" @click="confirmRemoveCategory">
+              {{ removing ? 'Removing...' : 'Yes, remove' }}
             </button>
-            <button class="red-btn" type="button" :disabled="saving" @click="saveEdit">
-              {{ saving ? 'Saving...' : 'Save Changes' }}
+            <button class="red-btn" type="button" :disabled="removing" @click="showRemoveCategory = false">
+              No
             </button>
           </div>
-
-          <button
-            class="red-btn full-width"
-            type="button"
-            :disabled="saving"
-            @click="openDelete"
-          >
-            Delete Product
-          </button>
         </div>
       </v-card>
     </v-dialog>
+
+    <!-- EDIT PRODUCT SLIDE-IN PANEL -->
+    <Teleport to="body">
+      <v-theme-provider theme="light">
+        <Transition name="panel-fade">
+          <div v-if="showEdit" class="panel-overlay" @click="cancelEdit" />
+        </Transition>
+
+        <Transition name="panel-slide">
+          <aside v-if="showEdit" class="add-drawer" role="dialog" aria-label="Edit product">
+            <header class="drawer-header">
+              <div>
+                <h3>Edit Product</h3>
+                <p>{{ editLabel }}</p>
+              </div>
+              <button class="drawer-close" type="button" aria-label="Close edit panel" @click="cancelEdit">
+                <v-icon icon="mdi-close" />
+              </button>
+            </header>
+
+            <div class="drawer-body">
+              <div class="pick-field">
+                <p class="pick-caption">Product Image</p>
+                <v-file-input
+                  v-model="editForm.imageFile"
+                  placeholder="Choose an image"
+                  aria-label="Product image"
+                  accept="image/png,image/jpeg,image/webp"
+                  prepend-icon=""
+                  variant="outlined"
+                  density="comfortable"
+                  color="#d42e40"
+                  hide-details
+                  :disabled="saving"
+                  @update:model-value="previewSelectedImage"
+                />
+              </div>
+
+              <div v-if="imagePreviewUrl" class="image-preview">
+                <img :src="imagePreviewUrl" alt="Selected product preview" />
+              </div>
+
+              <button
+                v-if="editForm.image || imagePreviewUrl"
+                class="remove-image-link"
+                type="button"
+                :disabled="saving"
+                @click="removeProductImage(getCurrentEditProduct()!)"
+              >
+                Remove Image
+              </button>
+
+              <div class="pick-field">
+                <p class="pick-caption">Category</p>
+                <v-text-field
+                  v-model="editForm.category"
+                  placeholder="Category"
+                  aria-label="Category"
+                  variant="outlined"
+                  density="comfortable"
+                  color="#d42e40"
+                  hide-details
+                  :disabled="saving"
+                />
+              </div>
+
+              <div class="pick-field">
+                <p class="pick-caption">Size</p>
+                <v-text-field
+                  v-model="editForm.size"
+                  placeholder="Size"
+                  aria-label="Size"
+                  variant="outlined"
+                  density="comfortable"
+                  color="#d42e40"
+                  hide-details
+                  :disabled="saving"
+                />
+              </div>
+
+              <div class="pick-field">
+                <p class="pick-caption">Description</p>
+                <v-textarea
+                  v-model="editForm.description"
+                  placeholder="Description"
+                  aria-label="Description"
+                  variant="outlined"
+                  color="#d42e40"
+                  rows="4"
+                  hide-details
+                  :disabled="saving"
+                />
+              </div>
+
+              <div class="pick-field">
+                <p class="pick-caption">Price (₱)</p>
+                <v-text-field
+                  v-model="editForm.price"
+                  placeholder="0.00"
+                  aria-label="Price"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  variant="outlined"
+                  density="comfortable"
+                  color="#d42e40"
+                  hide-details
+                  :disabled="saving"
+                />
+              </div>
+
+              <div class="pick-field">
+                <p class="pick-caption">Current Stock</p>
+                <div class="stock-row">
+                  <div class="stock-box">
+                    <input
+                      v-model.number="editForm.stock"
+                      type="number"
+                      min="0"
+                      aria-label="Current stock"
+                      :disabled="saving"
+                    />
+                  </div>
+
+                  <button
+                    class="stock-btn"
+                    type="button"
+                    aria-label="Decrease stock"
+                    :disabled="saving"
+                    @click="changeEditStock(-1)"
+                  >
+                    -
+                  </button>
+                  <button
+                    class="stock-btn"
+                    type="button"
+                    aria-label="Increase stock"
+                    :disabled="saving"
+                    @click="changeEditStock(1)"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <button class="danger-btn" type="button" :disabled="saving" @click="openDelete">
+                <v-icon icon="mdi-trash-can-outline" size="18" />
+                Delete Product
+              </button>
+            </div>
+
+            <footer class="drawer-footer">
+              <button class="cancel-btn" type="button" :disabled="saving" @click="cancelEdit">Cancel</button>
+              <v-btn class="save-stock-btn" variant="flat" :loading="saving" @click="saveEdit">
+                <v-icon icon="mdi-content-save" start />
+                Save Changes
+              </v-btn>
+            </footer>
+          </aside>
+        </Transition>
+      </v-theme-provider>
+    </Teleport>
 
     <!-- DELETE CONFIRMATION -->
     <v-dialog v-model="showDelete" max-width="420">
@@ -372,7 +541,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 
 type ProductRow = {
@@ -403,32 +572,11 @@ type SupabaseProduct = {
   is_bestseller: boolean | null
 }
 
-const emit = defineEmits<{ notice: [message: string] }>()
-const stockMode = ref<'add' | 'reduce'>('add')
+const emit = defineEmits<{ notice: [message: string]; changed: [] }>()
 const LOW_STOCK_THRESHOLD = 30
 const IMAGE_BUCKET = 'product-images'
-const LONGGANISA_PRODUCT = 'Tikboy Longganisa'
-const EMBUTIDO_PRODUCT = 'Tikboy Embutido'
-const CHILI_GARLIC_PRODUCT = 'Crispy Chili Garlic Oil'
-const ADD_NEW_PRODUCT = '+ Add New Product'
-
-const productOptions = [
-  LONGGANISA_PRODUCT,
-  EMBUTIDO_PRODUCT,
-  CHILI_GARLIC_PRODUCT,
-  ADD_NEW_PRODUCT,
-]
-
-const longganisaVariants = [
-  'Regular – Big',
-  'Regular – Small',
-  'Spicy – Big',
-  'Spicy – Small',
-  'Sweet – Big',
-  'Sweet – Small',
-]
-
-const embutidoSizes = ['Big', 'Small']
+const NEW_CATEGORY = '+ Add new category'
+const NEW_SIZE = '+ Add new size'
 
 const inventory = ref<ProductRow[]>([])
 const expandedProductGroups = ref<string[]>([])
@@ -438,11 +586,20 @@ const showAdd = ref(false)
 const showEdit = ref(false)
 const showDelete = ref(false)
 const deleting = ref(false)
-const restockTarget = ref<string | null>(null)
-const restockVariant = ref<string | null>(null)
-const restockProductId = ref<string | null>(null)
-const newProductName = ref('')
+const newMode = ref(false)
+const productChoice = ref<string | null>(null)
+const newName = ref('')
+const categoryChoice = ref<string | null>(null)
+const newCategoryText = ref('')
+const sizeChoice = ref<string | null>(null)
+const newSizeText = ref('')
+const newPrice = ref('')
+const newDescription = ref('')
 const restockQty = ref('1')
+const openMenu = ref<string | null>(null)
+const showRemoveCategory = ref(false)
+const removing = ref(false)
+const categoryToRemove = ref('')
 const imagePreviewUrl = ref('')
 
 const editForm = ref({
@@ -456,8 +613,6 @@ const editForm = ref({
   image: null as string | null,
   imageFile: null as File | File[] | null,
 })
-
-const isAddingNewProduct = computed(() => restockTarget.value === ADD_NEW_PRODUCT)
 
 const editLabel = computed(() => {
   const product = inventory.value.find((p) => p.id === editForm.value.id)
@@ -508,16 +663,171 @@ const stats = computed(() => {
   ]
 })
 
-function getProductImagePath(productId: string) {
-  return `${productId}/product`
+type DropdownField = {
+  key: 'product' | 'category' | 'size'
+  label: string
+  title: string
+  placeholder: string
+  value: string
+  options: string[]
+  optional: boolean
+  disabled: boolean
 }
+
+const productNames = computed(() => groupedInventory.value.map((group) => group.name))
+const productName = computed(() => (newMode.value ? newName.value.trim() : productChoice.value || ''))
+const hasProduct = computed(() => Boolean(productName.value))
+
+// The existing product group this form is working with (a typed name that matches one joins it)
+const targetGroup = computed(() => {
+  const key = normalizeText(productName.value)
+  if (!key) return null
+
+  return (
+    groupedInventory.value.find(
+      (group) => normalizeText(group.name) === key || group.items.some((item) => normalizeText(item.name) === key),
+    ) || null
+  )
+})
+
+function distinct(values: string[]) {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+}
+
+const categoryList = computed(() =>
+  distinct((targetGroup.value ? targetGroup.value.items : inventory.value).map((item) => item.category)),
+)
+const categoryOptions = computed(() => [...categoryList.value, NEW_CATEGORY])
+
+const selectedCategory = computed(() =>
+  categoryChoice.value === NEW_CATEGORY ? newCategoryText.value.trim() : categoryChoice.value || '',
+)
+
+const sizeList = computed(() => {
+  const source = targetGroup.value ? targetGroup.value.items : inventory.value
+  const category = normalizeText(selectedCategory.value)
+  const scoped =
+    targetGroup.value && category && categoryChoice.value !== NEW_CATEGORY
+      ? source.filter((item) => normalizeText(item.category) === category)
+      : source
+
+  return distinct(scoped.map((item) => item.size))
+})
+const sizeOptions = computed(() => [...sizeList.value, NEW_SIZE])
+
+const selectedSize = computed(() =>
+  sizeChoice.value === NEW_SIZE ? newSizeText.value.trim() : sizeChoice.value || '',
+)
+
+// Existing products that already have categories / sizes must say which one to restock
+const categoryRequired = computed(() => Boolean(targetGroup.value) && categoryList.value.length > 0)
+const sizeRequired = computed(
+  () => Boolean(targetGroup.value) && distinct(targetGroup.value!.items.map((item) => item.size)).length > 0,
+)
+
+// The exact row being restocked, if this product / category / size already exists
+const targetRow = computed(() => {
+  const group = targetGroup.value
+  if (!group) return null
+
+  return (
+    group.items.find(
+      (item) =>
+        normalizeText(item.category) === normalizeText(selectedCategory.value) &&
+        normalizeText(item.size) === normalizeText(selectedSize.value),
+    ) || null
+  )
+})
+
+const willCreate = computed(() => hasProduct.value && !targetRow.value)
+
+// The price box is always shown, but only used when a new item is created
+const priceNeeded = computed(() => newMode.value || willCreate.value)
+
+const dropdownFields = computed<DropdownField[]>(() => {
+  const fields: DropdownField[] = []
+
+  if (!newMode.value) {
+    fields.push({
+      key: 'product',
+      label: 'Product',
+      title: 'Product',
+      placeholder: 'Select a product',
+      value: productChoice.value || '',
+      options: productNames.value,
+      optional: false,
+      disabled: false,
+    })
+  }
+
+  // Shown right away; in "Existing product" they unlock once a product is picked
+  const locked = !hasProduct.value && !newMode.value
+
+  fields.push(
+    {
+      key: 'category',
+      label: categoryRequired.value ? 'Category' : 'Category (optional)',
+      title: 'Category',
+      placeholder: locked ? 'Select a product first' : 'Select a category',
+      value: categoryChoice.value || '',
+      options: categoryOptions.value,
+      optional: !categoryRequired.value,
+      disabled: locked,
+    },
+    {
+      key: 'size',
+      label: sizeRequired.value ? 'Size' : 'Size (optional)',
+      title: 'Size',
+      placeholder: locked ? 'Select a product first' : 'Select a size',
+      value: sizeChoice.value || '',
+      options: sizeOptions.value,
+      optional: !sizeRequired.value,
+      disabled: locked,
+    },
+  )
+
+  return fields
+})
+
+function setMenu(key: string, open: boolean) {
+  if (open) openMenu.value = key
+  else if (openMenu.value === key) openMenu.value = null
+}
+
+function choose(key: DropdownField['key'], value: string) {
+  openMenu.value = null
+
+  if (key === 'product') {
+    productChoice.value = value || null
+    onProductChange()
+  } else if (key === 'category') {
+    categoryChoice.value = value || null
+    onCategoryChange()
+  } else {
+    sizeChoice.value = value || null
+  }
+}
+
+const panelNote = computed(() => {
+  if (!hasProduct.value) return ''
+
+  if (targetRow.value) {
+    const row = targetRow.value
+    const label = formatProductLabel(row.name, row.category, row.size)
+    const qty = Number(restockQty.value)
+
+    return Number.isInteger(qty) && qty > 0
+      ? `${label}: ${row.stock} → ${row.stock + qty}`
+      : `${label}: current stock ${row.stock}`
+  }
+
+  return targetGroup.value
+    ? `This variant does not exist yet. It will be added to ${targetGroup.value.name}.`
+    : 'A new product will be created.'
+})
 
 function normalizeText(value: string | null | undefined) {
   return (value || '').trim().replace(/\s+/g, ' ').toLowerCase()
-}
-
-function isEmptyVariant(value: string) {
-  return !normalizeText(value)
 }
 
 function isProductGroupOpen(key: string) {
@@ -531,47 +841,52 @@ function toggleProductGroup(key: string) {
 }
 
 function resetAddForm() {
-  stockMode.value = 'add'
-  restockProductId.value = null
-  restockTarget.value = null
-  restockVariant.value = null
-  newProductName.value = ''
+  openMenu.value = null
+  newMode.value = false
+  productChoice.value = null
+  newName.value = ''
+  categoryChoice.value = null
+  newCategoryText.value = ''
+  sizeChoice.value = null
+  newSizeText.value = ''
+  newPrice.value = ''
+  newDescription.value = ''
   restockQty.value = '1'
 }
 
-function toggleAdd() {
-  if (showAdd.value) {
-    showAdd.value = false
-    return
-  }
-
+function openAdd() {
   resetAddForm()
   showAdd.value = true
 }
 
+function closeAdd() {
+  if (saving.value) return
+  showAdd.value = false
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (showAdd.value) closeAdd()
+  else if (showEdit.value) cancelEdit()
+}
+
+function setMode(isNew: boolean) {
+  newMode.value = isNew
+  productChoice.value = null
+  newName.value = ''
+  onProductChange()
+}
+
 function onProductChange() {
-  restockProductId.value = null
-  restockVariant.value = null
-  newProductName.value = ''
+  categoryChoice.value = null
+  newCategoryText.value = ''
+  sizeChoice.value = null
+  newSizeText.value = ''
 }
 
-function getSelectedProductName() {
-  return restockTarget.value === ADD_NEW_PRODUCT
-    ? newProductName.value.trim()
-    : restockTarget.value?.trim() || ''
-}
-
-function getSelectedVariant() {
-  if (restockTarget.value === LONGGANISA_PRODUCT) {
-    const [category = '', size = ''] = (restockVariant.value || '').split(' – ')
-    return { category: category.trim(), size: size.trim() }
-  }
-
-  if (restockTarget.value === EMBUTIDO_PRODUCT) {
-    return { category: '', size: restockVariant.value?.trim() || '' }
-  }
-
-  return { category: '', size: '' }
+function onCategoryChange() {
+  sizeChoice.value = null
+  newSizeText.value = ''
 }
 
 function formatProductLabel(name: string, category: string, size: string) {
@@ -689,6 +1004,7 @@ async function loadInventory() {
     }
 
     inventory.value = products
+    emit('changed')
   } catch (error: unknown) {
     emit('notice', error instanceof Error ? error.message : 'Could not load inventory.')
   } finally {
@@ -696,194 +1012,202 @@ async function loadInventory() {
   }
 }
 
-function findLoadedProduct(name: string, category: string, size: string) {
-  return inventory.value.find((item) =>
-    normalizeText(item.name) === normalizeText(name) &&
-    normalizeText(item.category) === normalizeText(category) &&
-    normalizeText(item.size) === normalizeText(size),
-  )
+// Adds to the stock saved in the database (not the number on screen), and only
+// saves if nobody changed it in the meantime, so orders or other admins aren't overwritten.
+async function addStockSafely(id: string, qty: number) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data: current, error: readError } = await supabase
+      .from('products')
+      .select('stock')
+      .eq('id', id)
+      .single()
+
+    if (readError) throw readError
+
+    const before = current.stock === null ? null : Number(current.stock) || 0
+    const after = (before ?? 0) + qty
+
+    let query = supabase.from('products').update({ stock: after }).eq('id', id)
+    query = before === null ? query.is('stock', null) : query.eq('stock', before)
+
+    const { data: updated, error } = await query.select('id')
+    if (error) throw error
+    if (updated && updated.length) return after
+  }
+
+  throw new Error('Could not update the stock. Check the update permission (policy) on the products table, or try again.')
 }
 
-async function findProductInDatabase(name: string, category: string, size: string) {
-  // First use the local list. This prevents different null/empty-string storage
-  // formats from causing an unintended INSERT during a normal restock.
-  const loaded = findLoadedProduct(name, category, size)
-  if (loaded) return loaded
+async function restockRow(row: ProductRow, qty: number) {
+  const newStock = await addStockSafely(row.id, qty)
+  return `Restocked ${formatProductLabel(row.name, row.category, row.size)} (+${qty}). Stock is now ${newStock}.`
+}
 
-  let query = supabase
+async function createVariant(qty: number) {
+  const group = targetGroup.value
+  const name = group ? group.items[0].name : productName.value
+  const category = selectedCategory.value
+  const size = selectedSize.value
+  const price = Number(newPrice.value)
+
+  const { data, error } = await supabase
     .from('products')
-    .select('id, name, category, size, description, price, stock, sold, image, is_bestseller')
-    .ilike('name', name.trim())
+    .insert({
+      name,
+      product_type: group ? group.name : name,
+      category: category || null,
+      size: size || null,
+      description: newDescription.value.trim() || group?.items[0].description || '',
+      price,
+      stock: qty,
+      sold: 0,
+      image: null,
+      is_bestseller: false,
+    })
+    .select('id')
 
-  if (isEmptyVariant(category)) {
-    query = query.or('category.is.null,category.eq.')
-  } else {
-    query = query.eq('category', category.trim())
-  }
-
-  if (isEmptyVariant(size)) {
-    query = query.or('size.is.null,size.eq.')
-  } else {
-    query = query.eq('size', size.trim())
-  }
-
-  const { data, error } = await query.limit(1).maybeSingle()
   if (error) throw error
+  if (!data || !data.length) {
+    throw new Error('The product was not created. Check the insert permission (policy) on the products table.')
+  }
 
-  return data ? mapProduct(data as SupabaseProduct) : null
+  return `Added ${formatProductLabel(name, category, size)} at ₱${price.toFixed(2)} with stock ${qty}.`
 }
 
 async function saveStock() {
-  if (!restockTarget.value) {
-    emit('notice', 'Select a product to add.')
+  if (!hasProduct.value) {
+    emit('notice', newMode.value ? 'Enter a name for the new product.' : 'Select a product first.')
     return
   }
 
-  const name = getSelectedProductName()
-  const { category, size } = getSelectedVariant()
+  if (categoryChoice.value === NEW_CATEGORY && !selectedCategory.value) {
+    emit('notice', 'Enter the name of the new category.')
+    return
+  }
+
+  if (categoryRequired.value && !selectedCategory.value) {
+    emit('notice', 'Select a category.')
+    return
+  }
+
+  if (sizeChoice.value === NEW_SIZE && !selectedSize.value) {
+    emit('notice', 'Enter the new size.')
+    return
+  }
+
+  if (sizeRequired.value && !selectedSize.value) {
+    emit('notice', 'Select a size.')
+    return
+  }
+
   const qty = Number(restockQty.value)
-
-  if (!name) {
-    emit('notice', 'Enter a name for the new product.')
-    return
-  }
-
-  if (restockTarget.value === LONGGANISA_PRODUCT && (!category || !size)) {
-    emit('notice', 'Select a category and size for Tikboy Longganisa.')
-    return
-  }
-
-  if (restockTarget.value === EMBUTIDO_PRODUCT && !size) {
-    emit('notice', 'Select a size for Tikboy Embutido.')
-    return
-  }
 
   if (!Number.isInteger(qty) || qty <= 0) {
     emit('notice', 'Enter a whole quantity greater than zero.')
     return
   }
 
+  if (willCreate.value) {
+    const price = Number(newPrice.value)
+
+    if (!Number.isFinite(price) || price <= 0) {
+      emit('notice', 'Enter a price greater than zero for the new item.')
+      return
+    }
+  }
+
+  if (qty > 1000 && !confirm(`Add ${qty.toLocaleString()} units? That is a large amount.`)) return
+
   saving.value = true
 
   try {
-    /*
-      CASE 1:
-      User clicked the + button on a specific existing inventory row.
-      Update that exact row by its id.
-    */
-    if (restockProductId.value) {
-      const existing = inventory.value.find(
-        (item) => item.id === restockProductId.value,
-      )
-
-      if (!existing) {
-        throw new Error('The selected product could not be found.')
-      }
-
-      if (stockMode.value === 'reduce' && qty > existing.stock) {
-        emit(
-          'notice',
-          stockMode.value === 'reduce'
-            ? `Reduced ${formatProductLabel(
-                existing.name,
-                existing.category,
-                existing.size,
-              )} (-${qty}).`
-            : `Restocked ${formatProductLabel(
-                existing.name,
-                existing.category,
-                existing.size,
-              )} (+${qty}).`,
-        )
-        return
-      }
-
-      const newStock =
-        stockMode.value === 'reduce'
-          ? existing.stock - qty
-          : existing.stock + qty
-
-      const { error } = await supabase
-        .from('products')
-        .update({ stock: newStock })
-        .eq('id', existing.id)
-
-      if (error) throw error
-
-      emit(
-        'notice',
-        `Restocked ${formatProductLabel(
-          existing.name,
-          existing.category,
-          existing.size,
-        )} (+${qty}).`,
-      )
-    } else {
-      /*
-        CASE 2:
-        Product was selected from the Add Stock dropdown.
-        Look for an existing matching product before inserting.
-      */
-      const existing = await findProductInDatabase(name, category, size)
-
-      if (existing) {
-        const newStock = existing.stock + qty
-
-        const { error } = await supabase
-          .from('products')
-          .update({ stock: newStock })
-          .eq('id', existing.id)
-
-        if (error) throw error
-
-        emit(
-          'notice',
-          `Restocked ${formatProductLabel(
-            existing.name,
-            existing.category,
-            existing.size,
-          )} (+${qty}).`,
-        )
-      } else {
-        /*
-          CASE 3:
-          No matching row exists, so create a new product.
-        */
-        const { error } = await supabase.from('products').insert({
-          name: name.trim(),
-          category: category || null,
-          size: size || null,
-          description: '',
-          price: 0,
-          stock: qty,
-          sold: 0,
-          image: null,
-          is_bestseller: false,
-        })
-
-        if (error) throw error
-
-        emit(
-          'notice',
-          `Added ${formatProductLabel(name, category, size)} with stock ${qty}.`,
-        )
-      }
-    }
+    const message = targetRow.value ? await restockRow(targetRow.value, qty) : await createVariant(qty)
 
     await loadInventory()
     showAdd.value = false
     resetAddForm()
+    emit('notice', message)
   } catch (error: unknown) {
     console.error('Save stock failed:', error)
-
-    const message =
-      error instanceof Error
-        ? error.message
-        : 'Something went wrong while adding stock.'
-
-    emit('notice', message)
+    emit('notice', (error as { message?: string })?.message ?? 'Something went wrong while adding stock.')
   } finally {
     saving.value = false
+  }
+}
+
+const removeAffected = computed(() =>
+  inventory.value.filter((item) => normalizeText(item.category) === normalizeText(categoryToRemove.value)),
+)
+
+function askRemoveCategory(name: string) {
+  openMenu.value = null
+  categoryToRemove.value = name
+  showRemoveCategory.value = true
+}
+
+// Clears the category from every product that uses it (the products themselves are kept)
+async function confirmRemoveCategory() {
+  const rows = removeAffected.value
+
+  if (!rows.length) {
+    showRemoveCategory.value = false
+    return
+  }
+
+  // Without the category two rows could end up identical, so stop if that would happen
+  const variantKey = (item: ProductRow, category: string) =>
+    `${normalizeText(item.name)}|${normalizeText(category)}|${normalizeText(item.size)}`
+
+  const taken = new Set(
+    inventory.value.filter((item) => !rows.includes(item)).map((item) => variantKey(item, item.category)),
+  )
+
+  for (const item of rows) {
+    const key = variantKey(item, '')
+
+    if (taken.has(key)) {
+      emit(
+        'notice',
+        `Can't remove "${categoryToRemove.value}": ${formatProductLabel(item.name, '', item.size)} already exists without a category. Edit those products first.`,
+      )
+      return
+    }
+
+    taken.add(key)
+  }
+
+  removing.value = true
+
+  try {
+    const ids = rows.map((item) => item.id)
+
+    const { data, error } = await supabase
+      .from('products')
+      .update({ category: null })
+      .in('id', ids)
+      .select('id')
+
+    if (error) throw error
+
+    if (!data || data.length !== ids.length) {
+      throw new Error('Could not remove the category from all products. Check the update permission (policy) on the products table.')
+    }
+
+    const removedName = categoryToRemove.value
+
+    if (normalizeText(categoryChoice.value) === normalizeText(removedName)) {
+      categoryChoice.value = null
+      onCategoryChange()
+    }
+
+    await loadInventory()
+    showRemoveCategory.value = false
+    emit('notice', `Removed the category "${removedName}" from ${ids.length} ${ids.length === 1 ? 'product' : 'products'}.`)
+  } catch (error: unknown) {
+    console.error('Remove category failed:', error)
+    emit('notice', (error as { message?: string })?.message ?? 'Could not remove the category.')
+  } finally {
+    removing.value = false
   }
 }
 
@@ -984,6 +1308,10 @@ function openEdit(item: ProductRow) {
   showEdit.value = true
 }
 
+function cancelEdit() {
+  if (!saving.value) closeEdit()
+}
+
 function closeEdit() {
   clearImagePreview()
   showEdit.value = false
@@ -1080,7 +1408,12 @@ async function saveEdit() {
   }
 }
 
-onMounted(loadInventory)
+onMounted(() => {
+  loadInventory()
+  window.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <style scoped>
@@ -1164,73 +1497,323 @@ onMounted(loadInventory)
 }
 
 .add-stock-btn:hover { background: #c22636; }
-.add-stock-btn.active { background: #b32231; }
 
-/* Add stock form */
-.add-panel {
-  padding: 24px 30px;
-  border-bottom: 1px solid #e1e6ec;
-  background: #fafbfc;
+/* Add stock slide-in panel */
+.panel-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  background: rgba(7, 29, 60, 0.35);
 }
 
-.add-panel-header {
+.add-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1500;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  width: min(460px, 100vw);
+  background: #fff;
+  box-shadow: -12px 0 32px rgba(11, 32, 62, 0.18);
+}
+
+.drawer-header {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
-  margin-bottom: 18px;
+  gap: 16px;
+  padding: 22px 24px;
+  background: #d9323f;
+  color: #fff;
 }
 
-.add-panel-header h3 {
+.drawer-header h3 {
   margin: 0;
-  color: #071d3c;
-  font-size: 19px;
+  font-size: 22px;
 }
 
-.add-panel-header p {
+.drawer-header p {
   margin: 4px 0 0;
-  color: #61718a;
+  color: rgba(255, 255, 255, 0.88);
   font-size: 14px;
 }
 
-.close-button {
+.drawer-close {
   display: grid;
+  flex: 0 0 36px;
   place-items: center;
   width: 36px;
   height: 36px;
   border: 0;
   border-radius: 50%;
-  background: #f2f4f7;
-  color: #536277;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
   cursor: pointer;
 }
 
-.close-button:hover {
-  background: #fdebed;
-  color: #d12b3d;
-}
+.drawer-close:hover { background: rgba(255, 255, 255, 0.3); }
 
-.add-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(180px, 1fr)) auto;
+.drawer-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 16px;
-  align-items: center;
+  padding: 24px;
+  overflow-y: auto;
 }
 
-/* Red field outlines, same as the edit dialog */
-:deep(.add-form .v-field__outline) {
-  --v-field-border-opacity: 1;
-  color: #d42e40;
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #dfe5ec;
+  border-radius: 12px;
+  background: #f6f8fa;
 }
 
-:deep(.add-form .v-field__input),
-:deep(.add-form .v-label) {
+.mode-switch button {
+  height: 40px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #355173;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mode-switch button.active {
+  background: #d42e40;
+  color: #fff;
+}
+
+.drawer-note {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #f4c3c9;
+  border-radius: 12px;
+  background: #fff5f6;
+  color: #071d3c;
+  font-size: 14px;
   font-weight: 600;
 }
 
-:deep(.add-form .v-label) { color: #8a8a8a; }
+.drawer-footer {
+  display: flex;
+  gap: 12px;
+  padding: 18px 24px;
+  border-top: 1px solid #e1e6ec;
+  background: #fafbfc;
+}
+
+.cancel-btn {
+  flex: 1;
+  height: 48px;
+  border: 1px solid #d0d9e4;
+  border-radius: 10px;
+  background: #fff;
+  color: #0a1830;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cancel-btn:hover { background: #f2f4f7; }
+
+.panel-slide-enter-active,
+.panel-slide-leave-active { transition: transform 0.28s ease; }
+
+.panel-slide-enter-from,
+.panel-slide-leave-to { transform: translateX(100%); }
+
+.panel-fade-enter-active,
+.panel-fade-leave-active { transition: opacity 0.28s ease; }
+
+.panel-fade-enter-from,
+.panel-fade-leave-to { opacity: 0; }
+
+/* Fields */
+.pick-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pick-caption {
+  margin: 0;
+  color: #62738d;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pick-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid #d0d9e4;
+  border-radius: 10px;
+  background: #fff;
+  color: #8a96a8;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pick-button:hover { background: #f8fafc; }
+
+.pick-button.selected {
+  border-color: #d42e40;
+  color: #0a1830;
+}
+
+.pick-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pick-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Dropdown list, same look as the Orders filter */
+.pick-menu {
+  min-width: 260px;
+  max-height: 300px;
+  padding: 14px;
+  overflow-y: auto;
+  border: 1px solid #dfe5ec;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(11, 32, 62, 0.12);
+}
+
+.filter-label {
+  margin: 4px 0 8px;
+  color: #62738d;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.filter-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #0a1830;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-option:hover { background: #f2f4f7; }
+
+.filter-option.active {
+  background: #fff5f6;
+  color: #d42e40;
+}
+
+.filter-option.add-option { color: #d42e40; }
+
+.option-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.option-row .filter-option { flex: 1; }
+
+.option-remove {
+  display: grid;
+  flex: 0 0 36px;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #d42e40;
+  cursor: pointer;
+}
+
+.option-remove:hover { background: #fff5f6; }
+
+.remove-text {
+  margin: 0;
+  color: #2f496b;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* Text boxes */
+.add-drawer :deep(.v-field) {
+  border-radius: 10px;
+  background: #fff;
+  color: #0a1830;
+}
+
+.add-drawer :deep(.v-field__outline) {
+  --v-field-border-opacity: 1;
+  color: #d0d9e4;
+}
+
+.add-drawer :deep(.v-field--focused .v-field__outline) { color: #d42e40; }
+
+.add-drawer :deep(.v-field__input) {
+  min-height: 46px;
+  padding-top: 0;
+  padding-bottom: 0;
+  color: #0a1830;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.add-drawer :deep(.v-textarea .v-field__input) {
+  align-items: flex-start;
+  min-height: 120px;
+  padding: 12px 14px;
+}
+
+.add-drawer :deep(.v-textarea textarea) {
+  margin: 0;
+  color: #0a1830;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+  opacity: 1;
+}
+
+.add-drawer :deep(.v-field__input textarea::placeholder),
+.add-drawer :deep(.v-field__input input::placeholder) {
+  color: #8a96a8;
+  opacity: 1;
+}
 
 .save-stock-btn {
-  height: 56px !important;
+  flex: 1.4;
+  height: 48px !important;
   padding: 0 22px !important;
   border-radius: 10px !important;
   background: #d42e40 !important;
@@ -1480,8 +2063,10 @@ em {
 
 /* Image preview */
 .image-preview {
+  flex: 0 0 auto;
   width: 100%;
   height: 160px;
+  min-height: 160px;
   overflow: hidden;
   border: 1px solid #e0e5ec;
   border-radius: 12px;
@@ -1520,10 +2105,36 @@ em {
   gap: 10px;
   height: 48px;
   padding: 0 14px;
-  border: 1px solid #d42e40;
+  border: 1px solid #d0d9e4;
   border-radius: 8px;
   color: #000;
   font-weight: 700;
+}
+
+.stock-box:focus-within { border-color: #d42e40; }
+
+.danger-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 46px;
+  margin-top: 4px;
+  border: 1px solid #d42e40;
+  border-radius: 10px;
+  background: #fff;
+  color: #d42e40;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.danger-btn:hover { background: #fff5f6; }
+
+.danger-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .stock-box input {
@@ -1585,14 +2196,12 @@ em {
 @media (max-width: 960px) {
   .inventory-page { padding: 28px; }
   .inventory-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .add-form { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 580px) {
   .inventory-page { padding: 18px 14px; }
   .inventory-stats { grid-template-columns: 1fr; gap: 16px; }
-  .panel-header,
-  .add-panel { padding-left: 18px; padding-right: 18px; }
+  .panel-header { padding-left: 18px; padding-right: 18px; }
   .panel-header h2 { font-size: 21px; }
 }
 </style>

@@ -1,9 +1,9 @@
 <template>
-  <div class="dashboard">
-    <aside class="sidebar">
+  <div class="dashboard" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+    <aside id="dashboard-sidebar" class="sidebar" aria-label="Admin sidebar">
       <div class="brand">
         <div class="brand-placeholder">T</div>
-        <div>
+        <div class="brand-text">
           <strong>TIKBOY</strong>
           <span>Admin Dashboard</span>
         </div>
@@ -13,6 +13,9 @@
         <button
           v-for="item in navigation"
           :key="item.label"
+          :title="item.label"
+          :aria-label="item.label"
+          :aria-current="activeNav === item.label ? 'page' : undefined"
           :class="{ active: activeNav === item.label }"
           type="button"
           @click="activeNav = item.label"
@@ -30,18 +33,31 @@
           <div><i :style="{ width: `${monthlyTargetPercent}%` }" /></div>
         </div>
 
-        <button class="logout" type="button" @click="emit('logout')">
+        <button class="logout" type="button" title="Log Out" aria-label="Log Out" @click="emit('logout')">
           <v-icon icon="mdi-logout" />
-          Log Out
+          <span>Log Out</span>
         </button>
       </div>
     </aside>
 
     <main class="content">
       <header class="topbar">
-        <div>
-          <h1>{{ pageTitle }}</h1>
-          <p>{{ todayLabel }}</p>
+        <div class="topbar-heading">
+          <button
+            class="sidebar-toggle"
+            type="button"
+            :aria-label="sidebarCollapsed ? 'Expand dashboard sidebar' : 'Minimize dashboard sidebar'"
+            :title="sidebarCollapsed ? 'Expand sidebar' : 'Minimize sidebar'"
+            :aria-expanded="!sidebarCollapsed"
+            aria-controls="dashboard-sidebar"
+            @click="toggleSidebar"
+          >
+            <v-icon :icon="sidebarCollapsed ? 'mdi-menu' : 'mdi-menu-open'" size="25" />
+          </button>
+          <div class="topbar-title">
+            <h1>{{ pageTitle }}</h1>
+            <p>{{ todayLabel }}</p>
+          </div>
         </div>
 
         <div class="top-actions">
@@ -61,24 +77,49 @@
             <div class="notification-panel">
               <p class="panel-label">Notifications</p>
 
-              <div v-if="notifications.length === 0" class="notification-empty">No new orders yet.</div>
+              <div class="notification-tabs" role="tablist">
+                <button
+                  v-for="tab in notificationTabs"
+                  :key="tab.value"
+                  type="button"
+                  role="tab"
+                  :aria-selected="notificationFilter === tab.value"
+                  :class="['notification-tab', { active: notificationFilter === tab.value }]"
+                  @click="notificationFilter = tab.value"
+                >
+                  {{ tab.label }}
+                  <span v-if="tab.unread" class="tab-count">{{ tab.unread }}</span>
+                </button>
+              </div>
+
+              <div v-if="feed.length === 0" class="notification-empty">
+                {{ notificationFilter === 'orders' ? 'No new orders yet.' : notificationFilter === 'inventory' ? 'All products are well stocked.' : 'No notifications.' }}
+              </div>
 
               <button
-                v-for="item in notifications"
-                :key="item.id"
+                v-for="item in feed"
+                :key="item.key"
                 type="button"
-                :class="['notification-item', { unread: isUnread(item) }]"
-                @click="openNotification"
+                :class="['notification-item', item.kind, { unread: item.unread, out: item.out }]"
+                @click="openFeedItem(item)"
               >
-                <span class="notification-icon"><v-icon icon="mdi-cart-outline" size="20" /></span>
-                <span class="notification-text">
-                  <strong>New order {{ item.orderNumber }}</strong>
-                  <small>{{ formatCurrency(item.total) }} · {{ timeAgo(item.createdAt) }}</small>
+                <span :class="['notification-icon', item.kind, { out: item.out }]">
+                  <v-icon
+                    :icon="item.kind === 'order' ? 'mdi-cart-outline' : item.out ? 'mdi-package-variant-remove' : 'mdi-alert-outline'"
+                    size="20"
+                  />
                 </span>
-                <i v-if="isUnread(item)" class="unread-dot" aria-hidden="true" />
+                <span class="notification-text">
+                  <span :class="['type-tag', item.kind, { out: item.out }]">
+                    {{ item.kind === 'order' ? 'Order' : item.out ? 'Inventory · Out of stock' : 'Inventory · Low stock' }}
+                  </span>
+                  <strong>{{ item.title }}</strong>
+                  <small>{{ item.detail }}</small>
+                </span>
+                <i v-if="item.unread" class="unread-dot" aria-hidden="true" />
               </button>
 
-              <button type="button" class="panel-action" :disabled="!unreadCount" @click="markAllRead">
+              <button type="button" class="panel-action" :disabled="!unreadCount" @click="markEverythingRead">
                 Mark all as read
               </button>
             </div>
@@ -99,7 +140,7 @@
       <Orders v-if="activeNav === 'Orders'" :search="search" @notice="notify" />
       <Users v-else-if="activeNav === 'Users'" :search="search" @notice="notify" />
       <Analytics v-else-if="activeNav === 'Analytics'" />
-      <Inventory v-else-if="activeNav === 'Inventory'" @notice="notify" />
+      <Inventory v-else-if="activeNav === 'Inventory'" @notice="notify" @changed="loadStockAlerts" />
       <Reports v-else-if="activeNav === 'Reports'" @notice="notify" />
       <Messages v-else-if="activeNav === 'Messages'" :search="search" @notice="notify" />
       <Settings v-else-if="activeNav === 'Settings'" @notice="notify" />
@@ -299,10 +340,49 @@ type OrderNotification = {
   createdAt: string
 }
 
+type StockNotification = {
+  id: string
+  label: string
+  stock: number
+  out: boolean
+}
+
+type NotificationFilter = 'all' | 'orders' | 'inventory'
+
+type FeedItem = {
+  key: string
+  kind: 'order' | 'stock'
+  out: boolean
+  title: string
+  detail: string
+  unread: boolean
+}
+
 const emit = defineEmits<{ logout: [] }>()
 
 const MONTHLY_TARGET = 300000
 const COMPLETED_STATUSES = new Set(['shipped', 'delivered'])
+
+// Presentation preference only: existing dashboard data and navigation stay unchanged.
+const SIDEBAR_STATE_KEY = 'tikboy:dashboard-sidebar-collapsed'
+const sidebarCollapsed = ref(readSidebarState())
+
+function readSidebarState() {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_STATE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  try {
+    window.localStorage.setItem(SIDEBAR_STATE_KEY, String(sidebarCollapsed.value))
+  } catch {
+    // The toggle still works when browser storage is unavailable.
+  }
+}
 
 const activeNav = ref('Overview')
 const search = ref('')
@@ -329,7 +409,47 @@ const newOrderAlerts = ref(true)
 const lastSeen = ref(readLastSeen())
 let ordersChannel: ReturnType<typeof supabase.channel> | null = null
 
-const unreadCount = computed(() => notifications.value.filter(isUnread).length)
+// Low-stock notifications
+const LOW_STOCK_THRESHOLD = 30 // keep in sync with Inventory.vue
+const SEEN_STOCK_KEY = 'tikboy:stock-alerts-seen'
+const stockAlerts = ref<StockNotification[]>([])
+const seenStockKeys = ref<string[]>(readSeenStock())
+const notificationFilter = ref<NotificationFilter>('all')
+let productsChannel: ReturnType<typeof supabase.channel> | null = null
+
+const unreadOrderCount = computed(() => notifications.value.filter(isUnread).length)
+const unreadStockCount = computed(() => stockAlerts.value.filter(isStockUnread).length)
+const unreadCount = computed(() => unreadOrderCount.value + unreadStockCount.value)
+
+const notificationTabs = computed(() => [
+  { value: 'all' as const, label: 'All', unread: unreadCount.value },
+  { value: 'orders' as const, label: 'Orders', unread: unreadOrderCount.value },
+  { value: 'inventory' as const, label: 'Inventory', unread: unreadStockCount.value },
+])
+
+const feed = computed<FeedItem[]>(() => {
+  const stockItems: FeedItem[] = stockAlerts.value.map((alert) => ({
+    key: `stock-${alert.id}`,
+    kind: 'stock',
+    out: alert.out,
+    title: `${alert.out ? 'Out of stock' : 'Low stock'}: ${alert.label}`,
+    detail: alert.out ? 'No units left · Restock now' : `Only ${alert.stock} left · Needs restock`,
+    unread: isStockUnread(alert),
+  }))
+
+  const orderItems: FeedItem[] = notifications.value.map((item) => ({
+    key: `order-${item.id}`,
+    kind: 'order',
+    out: false,
+    title: `New order ${item.orderNumber}`,
+    detail: `${formatCurrency(item.total)} · ${timeAgo(item.createdAt)}`,
+    unread: isUnread(item),
+  }))
+
+  if (notificationFilter.value === 'orders') return orderItems
+  if (notificationFilter.value === 'inventory') return stockItems
+  return [...stockItems, ...orderItems]
+})
 
 const navigation = [
   { label: 'Overview', icon: 'mdi-home-outline' },
@@ -726,6 +846,7 @@ async function loadDashboard() {
 
     if (productError) throw productError
     productCount.value = count || 0
+    await loadStockAlerts()
 
     buildNotifications()
   } catch (error: unknown) {
@@ -832,6 +953,100 @@ function openNotification() {
   activeNav.value = 'Orders'
 }
 
+// ---- Low-stock notifications ----
+
+function readSeenStock(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SEEN_STOCK_KEY) || '[]')
+    return Array.isArray(saved) ? saved.map(String) : []
+  } catch {
+    return []
+  }
+}
+
+function saveSeenStock() {
+  try {
+    localStorage.setItem(SEEN_STOCK_KEY, JSON.stringify(seenStockKeys.value))
+  } catch {
+    // ignore
+  }
+}
+
+// The stock number is part of the key, so a product that is restocked and later
+// runs low again (or drops further) shows up as unread again.
+function stockKey(alert: StockNotification) {
+  return `${alert.id}:${alert.stock}`
+}
+
+function isStockUnread(alert: StockNotification) {
+  return !seenStockKeys.value.includes(stockKey(alert))
+}
+
+function markAllStockRead() {
+  seenStockKeys.value = stockAlerts.value.map(stockKey)
+  saveSeenStock()
+}
+
+function markEverythingRead() {
+  markAllRead()
+  markAllStockRead()
+}
+
+function openStockNotification() {
+  markAllStockRead()
+  showNotifications.value = false
+  activeNav.value = 'Inventory'
+}
+
+function openFeedItem(item: FeedItem) {
+  if (item.kind === 'order') openNotification()
+  else openStockNotification()
+}
+
+function productLabel(name: string, category: string | null, size: string | null) {
+  const variant = [category, size].filter(Boolean).join(' – ')
+  return variant ? `${name} (${variant})` : name
+}
+
+async function loadStockAlerts() {
+  const { data, error } = await supabase
+    .from('products')
+    .select('id, name, category, size, stock')
+    .order('name')
+
+  if (error) {
+    console.warn('Could not load stock alerts:', error)
+    return
+  }
+
+  stockAlerts.value = (data || [])
+    .map((row) => {
+      const stock = Number(row.stock) || 0
+      return {
+        id: String(row.id),
+        label: productLabel(row.name, row.category, row.size),
+        stock,
+        out: stock <= 0,
+      }
+    })
+    .filter((alert) => alert.stock < LOW_STOCK_THRESHOLD)
+    .sort((a, b) => a.stock - b.stock || a.label.localeCompare(b.label)) // emptiest first
+
+  // Forget "seen" entries that no longer apply so the list doesn't grow forever
+  const current = new Set(stockAlerts.value.map(stockKey))
+  seenStockKeys.value = seenStockKeys.value.filter((key) => current.has(key))
+  saveSeenStock()
+}
+
+function subscribeToStockChanges() {
+  productsChannel = supabase
+    .channel('dashboard-stock-alerts')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => {
+      loadStockAlerts()
+    })
+    .subscribe()
+}
+
 function buildNotifications() {
   if (!newOrderAlerts.value) {
     notifications.value = []
@@ -901,10 +1116,12 @@ onMounted(async () => {
   await loadAlertPreference()
   await loadDashboard()
   subscribeToNewOrders()
+  subscribeToStockChanges()
 })
 
 onBeforeUnmount(() => {
   if (ordersChannel) supabase.removeChannel(ordersChannel)
+  if (productsChannel) supabase.removeChannel(productsChannel)
 })
 </script>
 
@@ -985,4 +1202,137 @@ h2 { font-size:23px; }
 .panel-action { width:100%; height:40px; margin-top:14px; border:0; border-radius:10px; background:#d42e40; color:#fff; font-weight:700; }
 .panel-action:hover:not(:disabled) { background:#bd2636; }
 .unread-dot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; background:#d42e40; }
+
+/* Collapsible sidebar: appended overrides leave the original page styles intact. */
+.topbar-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.topbar-title {
+  min-width: 0;
+}
+
+.sidebar-toggle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid #d3d9e2;
+  border-radius: 11px;
+  background: #fff;
+  color: #44536a;
+}
+
+.sidebar-toggle:hover {
+  border-color: #edbec5;
+  background: #fff1f3;
+  color: #d1283a;
+}
+
+.sidebar-toggle:focus-visible,
+.sidebar nav button:focus-visible,
+.sidebar .logout:focus-visible {
+  outline: 3px solid #276bcc;
+  outline-offset: 2px;
+}
+
+@media (min-width: 861px) {
+  .sidebar {
+    transition: width 180ms ease, flex-basis 180ms ease;
+  }
+
+  .sidebar-collapsed .sidebar {
+    flex: 0 0 88px;
+    width: 88px;
+  }
+
+  .sidebar-collapsed .brand {
+    justify-content: center;
+    padding: 16px 10px;
+  }
+
+  .sidebar-collapsed .brand-placeholder {
+    flex: 0 0 48px;
+    width: 48px;
+    height: 48px;
+    font-size: 25px;
+  }
+
+  .sidebar-collapsed .brand-text,
+  .sidebar-collapsed .sidebar nav button > span,
+  .sidebar-collapsed .target,
+  .sidebar-collapsed .logout > span {
+    display: none;
+  }
+
+  .sidebar-collapsed .sidebar nav {
+    padding: 20px 12px;
+  }
+
+  .sidebar-collapsed .sidebar nav button,
+  .sidebar-collapsed .logout {
+    justify-content: center;
+    gap: 0;
+    min-width: 0;
+    padding: 0;
+  }
+
+  .sidebar-collapsed .sidebar-bottom {
+    padding: 14px 12px;
+  }
+
+  .sidebar-collapsed .logout {
+    margin-top: 0;
+  }
+}
+
+@media (max-width: 860px) {
+  /* The toggle remains in the topbar even while the sidebar is hidden. */
+  .sidebar-collapsed .sidebar {
+    display: none;
+  }
+
+  .topbar-heading {
+    width: 100%;
+    gap: 12px;
+  }
+
+  .topbar-title h1 {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
+}
+
+/* Notification types */
+.notification-tabs { display:flex; gap:6px; margin-bottom:10px; padding:4px; border:1px solid #dfe5ec; border-radius:12px; background:#f6f8fa; }
+.notification-tab { display:flex; flex:1; align-items:center; justify-content:center; gap:6px; height:34px; border:0; border-radius:9px; background:transparent; color:#355173; font-size:13px; font-weight:700; }
+.notification-tab.active { background:#d42e40; color:#fff; }
+.tab-count { display:grid; min-width:18px; height:18px; padding:0 5px; place-items:center; border-radius:999px; background:#d42e40; color:#fff; font-size:11px; }
+.notification-tab.active .tab-count { background:#fff; color:#d42e40; }
+
+.notification-icon.order { background:#e0ecff; color:#1263ed; }
+.notification-icon.stock { background:#ffecd2; color:#e06a00; }
+.notification-icon.stock.out { background:#ffe3e3; color:#d92e40; }
+
+.type-tag { display:inline-block; margin-bottom:3px; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; letter-spacing:.02em; }
+.type-tag.order { background:#e0ecff; color:#1263ed; }
+.type-tag.stock { background:#ffecd2; color:#c25700; }
+.type-tag.stock.out { background:#ffe3e3; color:#d92e40; }
+
+.notification-item.stock.unread { background:#fff8ee; }
+.notification-item.stock.out.unread { background:#fff5f6; }
+.notification-item.order.unread { background:#f3f7ff; }
+.notification-item.order.unread .notification-text strong { color:#1263ed; }
+.notification-item.stock.unread .notification-text strong { color:#c25700; }
+.notification-item.stock.out.unread .notification-text strong { color:#d92e40; }
 </style>
