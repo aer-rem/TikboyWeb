@@ -93,7 +93,7 @@
               </div>
 
               <div v-if="feed.length === 0" class="notification-empty">
-                {{ notificationFilter === 'orders' ? 'No new orders yet.' : notificationFilter === 'inventory' ? 'All products are well stocked.' : 'No notifications.' }}
+                {{ notificationFilter === 'orders' ? 'No new orders yet.' : notificationFilter === 'inventory' ? 'All products are well stocked.' : notificationFilter === 'messages' ? 'No messages yet.' : 'No notifications.' }}
               </div>
 
               <button
@@ -105,13 +105,13 @@
               >
                 <span :class="['notification-icon', item.kind, { out: item.out }]">
                   <v-icon
-                    :icon="item.kind === 'order' ? 'mdi-cart-outline' : item.out ? 'mdi-package-variant-remove' : 'mdi-alert-outline'"
+                    :icon="item.kind === 'order' ? 'mdi-cart-outline' : item.kind === 'message' ? 'mdi-message-outline' : item.out ? 'mdi-package-variant-remove' : 'mdi-alert-outline'"
                     size="20"
                   />
                 </span>
                 <span class="notification-text">
                   <span :class="['type-tag', item.kind, { out: item.out }]">
-                    {{ item.kind === 'order' ? 'Order' : item.out ? 'Inventory · Out of stock' : 'Inventory · Low stock' }}
+                    {{ item.kind === 'order' ? 'Order' : item.kind === 'message' ? 'Message' : item.out ? 'Inventory · Out of stock' : 'Inventory · Low stock' }}
                   </span>
                   <strong>{{ item.title }}</strong>
                   <small>{{ item.detail }}</small>
@@ -347,11 +347,21 @@ type StockNotification = {
   out: boolean
 }
 
-type NotificationFilter = 'all' | 'orders' | 'inventory'
+type MessageAlert = {
+  key: string
+  name: string
+  preview: string
+  createdAt: string
+  unread: boolean
+  unreadIds: string[]
+}
+
+type NotificationFilter = 'all' | 'orders' | 'inventory' | 'messages'
 
 type FeedItem = {
   key: string
-  kind: 'order' | 'stock'
+  kind: 'order' | 'stock' | 'message'
+  key2?: string
   out: boolean
   title: string
   detail: string
@@ -417,14 +427,22 @@ const seenStockKeys = ref<string[]>(readSeenStock())
 const notificationFilter = ref<NotificationFilter>('all')
 let productsChannel: ReturnType<typeof supabase.channel> | null = null
 
+// New customer messages (from the Messages page's table)
+const MESSAGES_TABLE = 'support_messages'
+const STAFF_SENDER = /admin|staff|support|owner|manager|employee|agent|store|shop|business|tikboy|seller|rider/i
+const messageAlerts = ref<MessageAlert[]>([])
+let messagesChannel: ReturnType<typeof supabase.channel> | null = null
+
 const unreadOrderCount = computed(() => notifications.value.filter(isUnread).length)
 const unreadStockCount = computed(() => stockAlerts.value.filter(isStockUnread).length)
-const unreadCount = computed(() => unreadOrderCount.value + unreadStockCount.value)
+const unreadMessageCount = computed(() => messageAlerts.value.reduce((sum, alert) => sum + alert.unreadIds.length, 0))
+const unreadCount = computed(() => unreadOrderCount.value + unreadStockCount.value + unreadMessageCount.value)
 
 const notificationTabs = computed(() => [
   { value: 'all' as const, label: 'All', unread: unreadCount.value },
   { value: 'orders' as const, label: 'Orders', unread: unreadOrderCount.value },
   { value: 'inventory' as const, label: 'Inventory', unread: unreadStockCount.value },
+  { value: 'messages' as const, label: 'Messages', unread: unreadMessageCount.value },
 ])
 
 const feed = computed<FeedItem[]>(() => {
@@ -446,9 +464,20 @@ const feed = computed<FeedItem[]>(() => {
     unread: isUnread(item),
   }))
 
+  const messageItems: FeedItem[] = messageAlerts.value.map((alert) => ({
+    key: `message-${alert.key}`,
+    key2: alert.key,
+    kind: 'message',
+    out: false,
+    title: `New message from ${alert.name}`,
+    detail: `${alert.preview} · ${timeAgoClock(alert.createdAt)}`,
+    unread: alert.unread,
+  }))
+
   if (notificationFilter.value === 'orders') return orderItems
   if (notificationFilter.value === 'inventory') return stockItems
-  return [...stockItems, ...orderItems]
+  if (notificationFilter.value === 'messages') return messageItems
+  return [...messageItems, ...stockItems, ...orderItems]
 })
 
 const navigation = [
@@ -990,6 +1019,7 @@ function markAllStockRead() {
 function markEverythingRead() {
   markAllRead()
   markAllStockRead()
+  markMessagesRead(messageAlerts.value.flatMap((alert) => alert.unreadIds))
 }
 
 function openStockNotification() {
@@ -1000,7 +1030,115 @@ function openStockNotification() {
 
 function openFeedItem(item: FeedItem) {
   if (item.kind === 'order') openNotification()
+  else if (item.kind === 'message') openMessageNotification(item)
   else openStockNotification()
+}
+
+// ---- New customer messages ----
+
+// The customer app saves its own clock time, so the clock time as saved is used
+function clockTime(raw: string) {
+  const match = raw.trim().match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)/)
+  return match ? `${match[1]}T${match[2]}` : raw
+}
+
+function timeAgoClock(value: string) {
+  const time = new Date(clockTime(value)).getTime()
+  const diff = Date.now() - time
+  if (!Number.isFinite(diff) || diff < 60000) return 'Just now'
+
+  const minutes = Math.floor(diff / 60000)
+  if (minutes < 60) return `${minutes} min ago`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} hr ago`
+
+  return new Date(time).toLocaleDateString()
+}
+
+function messagePreview(text: string) {
+  if (/^https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$/i.test(text.trim())) return 'Sent a photo'
+  const clean = text.replace(/\s+/g, ' ').trim()
+  return clean.length > 40 ? `${clean.slice(0, 40)}...` : clean
+}
+
+async function loadMessageAlerts() {
+  const { data, error } = await supabase.from(MESSAGES_TABLE).select('*')
+
+  if (error) {
+    console.warn('Could not load message alerts:', error)
+    return
+  }
+
+  const groups = new Map<string, Record<string, unknown>[]>()
+
+  for (const row of (data || []) as Record<string, unknown>[]) {
+    if (STAFF_SENDER.test(String(row.sender ?? ''))) continue
+    if (row.archived) continue
+
+    const key = String(row.user_id ?? row.id)
+    groups.set(key, [...(groups.get(key) || []), row])
+  }
+
+  messageAlerts.value = Array.from(groups.entries())
+    .map(([key, rows]) => {
+      const sorted = [...rows].sort(
+        (a, b) => new Date(clockTime(String(a.created_at ?? ''))).getTime() - new Date(clockTime(String(b.created_at ?? ''))).getTime(),
+      )
+      const latest = sorted[sorted.length - 1]
+      const unreadIds = sorted.filter((row) => !row.is_read).map((row) => String(row.id))
+
+      return {
+        key,
+        name: String(latest.user_name ?? '').trim() || 'a customer',
+        preview: messagePreview(String(latest.message ?? '')),
+        createdAt: String(latest.created_at ?? ''),
+        unread: unreadIds.length > 0,
+        unreadIds,
+      }
+    })
+    .sort((a, b) => new Date(clockTime(b.createdAt)).getTime() - new Date(clockTime(a.createdAt)).getTime())
+    .slice(0, MAX_NOTIFICATIONS)
+}
+
+// Marks messages as read for everyone (the Messages page uses the same marker)
+async function markMessagesRead(ids: string[]) {
+  if (!ids.length) return
+
+  const { error } = await supabase.from(MESSAGES_TABLE).update({ is_read: true }).in('id', ids)
+
+  if (error) {
+    console.warn('Could not mark messages as read:', error)
+    return
+  }
+
+  messageAlerts.value = messageAlerts.value.map((alert) => {
+    const unreadIds = alert.unreadIds.filter((id) => !ids.includes(id))
+    return { ...alert, unreadIds, unread: unreadIds.length > 0 }
+  })
+}
+
+async function openMessageNotification(item: FeedItem) {
+  const alert = messageAlerts.value.find((entry) => entry.key === item.key2)
+  showNotifications.value = false
+  activeNav.value = 'Messages'
+  if (alert) await markMessagesRead(alert.unreadIds)
+}
+
+function subscribeToMessageChanges() {
+  messagesChannel = supabase
+    .channel('dashboard-message-alerts')
+    .on('postgres_changes', { event: '*', schema: 'public', table: MESSAGES_TABLE }, (payload) => {
+      loadMessageAlerts()
+
+      if (payload.eventType === 'INSERT') {
+        const row = payload.new as Record<string, unknown>
+        if (!STAFF_SENDER.test(String(row.sender ?? ''))) {
+          notify(`New message from ${String(row.user_name ?? '').trim() || 'a customer'}`)
+        }
+      }
+    })
+    .subscribe()
 }
 
 function productLabel(name: string, category: string | null, size: string | null) {
@@ -1115,13 +1253,16 @@ setYearRange()
 onMounted(async () => {
   await loadAlertPreference()
   await loadDashboard()
+  await loadMessageAlerts()
   subscribeToNewOrders()
   subscribeToStockChanges()
+  subscribeToMessageChanges()
 })
 
 onBeforeUnmount(() => {
   if (ordersChannel) supabase.removeChannel(ordersChannel)
   if (productsChannel) supabase.removeChannel(productsChannel)
+  if (messagesChannel) supabase.removeChannel(messagesChannel)
 })
 </script>
 
@@ -1185,7 +1326,7 @@ h2 { font-size:23px; }
 .bell-button { position:relative; display:grid; width:46px; height:46px; place-items:center; border-radius:11px; }
 .bell-button:hover { background:#f4f6f9; }
 .bell-badge { position:absolute; top:2px; right:1px; display:grid; min-width:20px; height:20px; padding:0 5px; place-items:center; border:2px solid #fff; border-radius:999px; background:#d1283a; color:#fff; font-size:11px; font-weight:700; }
-.notification-panel { width:340px; max-width:calc(100vw - 32px); max-height:440px; overflow-y:auto; padding:14px; border:1px solid #dfe5ec; border-radius:14px; background:#fff; box-shadow:0 8px 24px rgba(11,32,62,.12); scrollbar-width:none; }
+.notification-panel { width:390px; max-width:calc(100vw - 32px); max-height:440px; overflow-y:auto; padding:14px; border:1px solid #dfe5ec; border-radius:14px; background:#fff; box-shadow:0 8px 24px rgba(11,32,62,.12); scrollbar-width:none; }
 .notification-panel::-webkit-scrollbar { display:none; }
 .panel-label { margin:4px 0 8px; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
 .notification-empty { padding:24px 12px; color:#718096; text-align:center; }
@@ -1315,20 +1456,24 @@ h2 { font-size:23px; }
 
 /* Notification types */
 .notification-tabs { display:flex; gap:6px; margin-bottom:10px; padding:4px; border:1px solid #dfe5ec; border-radius:12px; background:#f6f8fa; }
-.notification-tab { display:flex; flex:1; align-items:center; justify-content:center; gap:6px; height:34px; border:0; border-radius:9px; background:transparent; color:#355173; font-size:13px; font-weight:700; }
+.notification-tab { display:flex; flex:1; align-items:center; justify-content:center; gap:5px; min-width:0; height:34px; padding:0 4px; border:0; border-radius:9px; background:transparent; color:#355173; font-size:12px; font-weight:700; }
 .notification-tab.active { background:#d42e40; color:#fff; }
 .tab-count { display:grid; min-width:18px; height:18px; padding:0 5px; place-items:center; border-radius:999px; background:#d42e40; color:#fff; font-size:11px; }
 .notification-tab.active .tab-count { background:#fff; color:#d42e40; }
 
 .notification-icon.order { background:#e0ecff; color:#1263ed; }
+.notification-icon.message { background:#f0e3ff; color:#9829ff; }
 .notification-icon.stock { background:#ffecd2; color:#e06a00; }
 .notification-icon.stock.out { background:#ffe3e3; color:#d92e40; }
 
 .type-tag { display:inline-block; margin-bottom:3px; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; letter-spacing:.02em; }
 .type-tag.order { background:#e0ecff; color:#1263ed; }
+.type-tag.message { background:#f0e3ff; color:#8a1fe6; }
 .type-tag.stock { background:#ffecd2; color:#c25700; }
 .type-tag.stock.out { background:#ffe3e3; color:#d92e40; }
 
+.notification-item.message.unread { background:#faf4ff; }
+.notification-item.message.unread .notification-text strong { color:#8a1fe6; }
 .notification-item.stock.unread { background:#fff8ee; }
 .notification-item.stock.out.unread { background:#fff5f6; }
 .notification-item.order.unread { background:#f3f7ff; }

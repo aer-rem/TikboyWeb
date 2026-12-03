@@ -72,7 +72,7 @@
               </td>
               <td>
                 <div class="actions">
-                  <button aria-label="View customer" @click="notice('Viewing ' + customer.name)">
+                  <button aria-label="View customer" title="View details" @click="openDetails(customer.id)">
                     <v-icon icon="mdi-eye-outline" />
                   </button>
                   <button aria-label="Message customer" @click="notice('Opening chat with ' + customer.name)">
@@ -90,11 +90,104 @@
         </table>
       </div>
     </article>
+
+    <!-- USER DETAILS SLIDE-IN PANEL -->
+    <Teleport to="body">
+      <v-theme-provider theme="light">
+        <Transition name="panel-fade">
+          <div v-if="selected" class="panel-overlay" @click="closeDetails" />
+        </Transition>
+
+        <Transition name="panel-slide">
+          <aside v-if="selected" class="details-drawer" role="dialog" aria-label="User details">
+            <header class="drawer-header">
+              <div class="drawer-person">
+                <b>{{ selected.initial }}</b>
+                <div>
+                  <h3>{{ selected.name }}</h3>
+                  <p>{{ selected.email || 'No email on file' }}</p>
+                </div>
+              </div>
+              <button class="drawer-close" type="button" aria-label="Close details" @click="closeDetails">
+                <v-icon icon="mdi-close" />
+              </button>
+            </header>
+
+            <div class="drawer-body">
+              <div class="chip-row">
+                <span class="role-pill">{{ selected.role }}</span>
+                <span v-if="!selected.isStaff" :class="['status', selected.status.toLowerCase()]">{{ selected.status }}</span>
+              </div>
+
+              <div v-if="selected.isRider" class="mini-stats">
+                <div><span>Delivered</span><strong>{{ riderDeliveries.length }}</strong></div>
+                <div><span>Still on the way</span><strong>{{ riderActive }}</strong></div>
+                <div class="wide"><span>Value of delivered orders</span><strong>{{ riderDeliveredValue }}</strong></div>
+              </div>
+
+              <div v-if="!selected.isStaff" class="mini-stats">
+                <div><span>Orders</span><strong>{{ selected.orders }}</strong></div>
+                <div><span>Total spent</span><strong>{{ selected.spent }}</strong></div>
+                <div><span>Avg. order</span><strong>{{ selectedAverage }}</strong></div>
+                <div><span>Last order</span><strong>{{ selectedLastOrder }}</strong></div>
+              </div>
+
+              <section>
+                <p class="section-label">Account</p>
+                <dl class="info-list">
+                  <div><dt>Full name</dt><dd>{{ selected.name }}</dd></div>
+                  <div><dt>Email</dt><dd>{{ selected.email || '—' }}</dd></div>
+                  <div><dt>Role</dt><dd class="cap">{{ selected.role }}</dd></div>
+                  <div><dt>Profile updated</dt><dd>{{ selected.updated }}</dd></div>
+                  <div><dt>User ID</dt><dd class="mono">{{ selected.id }}</dd></div>
+                </dl>
+              </section>
+
+              <section v-if="selected.isRider">
+                <p class="section-label">Delivered orders</p>
+                <p v-if="!riderDeliveries.length" class="muted">
+                  No delivered orders are linked to this rider yet.
+                </p>
+                <ul v-else class="order-list rider-list">
+                  <li v-for="order in riderDeliveries" :key="order.id">
+                    <div>
+                      <strong>{{ order.customer }}</strong>
+                      <small>ORD-{{ order.id.slice(0, 8).toUpperCase() }} · {{ formatDay(order.date_created) }}</small>
+                    </div>
+                    <span class="o-status delivered">delivered</span>
+                    <b>{{ formatCurrency(Number(order.total) || 0) }}</b>
+                  </li>
+                </ul>
+              </section>
+
+              <section v-if="!selected.isStaff">
+                <p class="section-label">Recent orders</p>
+                <p v-if="!selectedOrders.length" class="muted">This user has not placed any orders yet.</p>
+                <ul v-else class="order-list">
+                  <li v-for="order in selectedOrders" :key="order.id">
+                    <div>
+                      <strong>ORD-{{ order.id.slice(0, 8).toUpperCase() }}</strong>
+                      <small>{{ formatDay(order.date_created) }}</small>
+                    </div>
+                    <span :class="['o-status', (order.status || 'pending').toLowerCase()]">{{ order.status || 'pending' }}</span>
+                    <b>{{ formatCurrency(Number(order.total) || 0) }}</b>
+                  </li>
+                </ul>
+              </section>
+            </div>
+
+            <footer class="drawer-footer">
+              <button class="close-btn" type="button" @click="closeDetails">Close</button>
+            </footer>
+          </aside>
+        </Transition>
+      </v-theme-provider>
+    </Teleport>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 
 type ProfileRow = {
@@ -106,6 +199,9 @@ type ProfileRow = {
 }
 
 type OrderRow = {
+  id: string
+  date_created: string | null
+  rider_id?: string | null
   user_id: string | null
   total: number | string | null
   status: string | null
@@ -123,6 +219,7 @@ type Customer = {
   spent: string
   status: 'VIP' | 'Regular' | 'New'
   isStaff: boolean
+  isRider: boolean
 }
 
 const props = defineProps<{ search: string }>()
@@ -138,6 +235,9 @@ const showFilter = ref(false)
 const roleFilter = ref<'all' | 'customers' | 'employees'>('all')
 const loading = ref(false)
 const customers = ref<Customer[]>([])
+const ordersByUser = ref<Record<string, OrderRow[]>>({})
+const ordersByRider = ref<Record<string, OrderRow[]>>({})
+const selectedId = ref<string | null>(null)
 
 function formatCurrency(value: number) {
   return `₱${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -187,18 +287,44 @@ async function readProfiles() {
   }
 }
 
+// Uses the rider_id column when it exists
+async function readOrders() {
+  try {
+    return await readAll<OrderRow>('orders', 'id, user_id, rider_id, total, status, date_created')
+  } catch (error: unknown) {
+    if ((error as { code?: string })?.code === '42703') {
+      return readAll<OrderRow>('orders', 'id, user_id, total, status, date_created')
+    }
+    throw error
+  }
+}
+
 async function loadCustomers() {
   loading.value = true
 
   try {
     const [profiles, orders] = await Promise.all([
       readProfiles(),
-      readAll<OrderRow>('orders', 'user_id, total, status'),
+      readOrders(),
     ])
 
     // Orders and money spent per customer (orders.user_id = profiles.id)
     const orderCount = new Map<string, number>()
     const spentTotal = new Map<string, number>()
+
+    const grouped: Record<string, OrderRow[]> = {}
+    for (const order of orders) {
+      if (!order.user_id) continue
+      ;(grouped[order.user_id] ||= []).push(order)
+    }
+    ordersByUser.value = grouped
+
+    const byRider: Record<string, OrderRow[]> = {}
+    for (const order of orders) {
+      if (!order.rider_id) continue
+      ;(byRider[order.rider_id] ||= []).push(order)
+    }
+    ordersByRider.value = byRider
 
     for (const order of orders) {
       if (!order.user_id) continue
@@ -230,6 +356,7 @@ async function loadCustomers() {
           spent: formatCurrency(spent),
           status: customerStatus(orderTotal, spent),
           isStaff: STAFF_ROLES.has((profile.role || '').trim().toLowerCase()),
+          isRider: (profile.role || '').trim().toLowerCase() === 'rider',
         }
       })
       .sort((a, b) => b.spentValue - a.spentValue || a.name.localeCompare(b.name))
@@ -289,7 +416,73 @@ const filteredCustomers = computed(() => {
 
 const notice = (message: string) => emit('notice', message)
 
-onMounted(loadCustomers)
+function formatDay(value: string | null) {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+}
+
+const selected = computed(() => customers.value.find((customer) => customer.id === selectedId.value) || null)
+
+// Newest first; cancelled orders are listed (with their status) but not counted in the totals above
+const selectedOrders = computed(() => {
+  if (!selected.value) return []
+  return [...(ordersByUser.value[selected.value.id] || [])]
+    .sort((a, b) => new Date(b.date_created || 0).getTime() - new Date(a.date_created || 0).getTime())
+    .slice(0, 10)
+})
+
+const selectedAverage = computed(() =>
+  selected.value && selected.value.orders ? formatCurrency(selected.value.spentValue / selected.value.orders) : '—',
+)
+
+const selectedLastOrder = computed(() => {
+  const first = selectedOrders.value.find((order) => (order.status || '').trim().toLowerCase() !== 'cancelled')
+  return first ? formatDay(first.date_created) : '—'
+})
+
+const isDelivered = (order: OrderRow) => (order.status || '').trim().toLowerCase() === 'delivered'
+
+const riderOrders = computed(() => (selected.value?.isRider ? ordersByRider.value[selected.value.id] || [] : []))
+
+const riderDeliveries = computed(() =>
+  riderOrders.value
+    .filter(isDelivered)
+    .sort((a, b) => new Date(b.date_created || 0).getTime() - new Date(a.date_created || 0).getTime())
+    .map((order) => ({
+      ...order,
+      customer: customers.value.find((customer) => customer.id === order.user_id)?.name || 'Unknown customer',
+    })),
+)
+
+const riderActive = computed(
+  () => riderOrders.value.filter((order) => !isDelivered(order) && (order.status || '').trim().toLowerCase() !== 'cancelled').length,
+)
+
+const riderDeliveredValue = computed(() =>
+  formatCurrency(riderDeliveries.value.reduce((sum, order) => sum + (Number(order.total) || 0), 0)),
+)
+
+function openDetails(id: string) {
+  selectedId.value = id
+}
+
+function closeDetails() {
+  selectedId.value = null
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && selectedId.value) closeDetails()
+}
+
+onMounted(() => {
+  loadCustomers()
+  window.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <style scoped>
@@ -308,4 +501,51 @@ onMounted(loadCustomers)
 .filter-option.active { background:#fff5f6; color:#d42e40; }
 .filter-option.active small { color:#d42e40; }
 .no-status { color:#8490a2; padding-left:11px; }.page-loader { margin-bottom:20px; }.role-pill { display:inline-block; padding:5px 11px; border-radius:10px; background:#f1f3f6; color:#243a5c; font-size:14px; text-transform:capitalize; }.customer-stats article { box-shadow:0 2px 3px rgba(11,32,62,.05); }
+
+/* User details slide-in */
+.panel-overlay { position:fixed; inset:0; z-index:1400; background:rgba(7,29,60,.35); }
+.details-drawer { position:fixed; top:0; right:0; bottom:0; z-index:1500; display:flex; flex-direction:column; width:min(460px,100vw); background:#fff; box-shadow:-12px 0 32px rgba(11,32,62,.18); }
+.drawer-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:22px 24px; background:#d9323f; color:#fff; }
+.drawer-person { display:flex; align-items:center; gap:14px; min-width:0; }
+.drawer-person > b { display:grid; flex:0 0 52px; width:52px; height:52px; place-items:center; border-radius:50%; background:rgba(255,255,255,.22); font-size:21px; }
+.drawer-person h3 { margin:0; font-size:21px; overflow-wrap:anywhere; }
+.drawer-person p { margin:3px 0 0; color:rgba(255,255,255,.88); font-size:14px; overflow-wrap:anywhere; }
+.drawer-close { display:grid; flex:0 0 36px; place-items:center; width:36px; height:36px; border:0; border-radius:50%; background:rgba(255,255,255,.18); color:#fff; cursor:pointer; }
+.drawer-close:hover { background:rgba(255,255,255,.3); }
+.drawer-body { display:flex; flex:1; flex-direction:column; gap:22px; padding:24px; overflow-y:auto; }
+.chip-row { display:flex; flex-wrap:wrap; gap:8px; }
+.mini-stats { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.mini-stats div { padding:14px; border:1px solid #e0e5ec; border-radius:12px; background:#fafbfc; }
+.mini-stats .wide { grid-column:1 / -1; }
+.mini-stats span { display:block; color:#62738d; font-size:13px; }
+.mini-stats strong { display:block; margin-top:4px; color:#071d3c; font-size:18px; }
+.section-label { margin:0 0 10px; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.info-list { margin:0; border:1px solid #e0e5ec; border-radius:12px; }
+.info-list > div { display:flex; justify-content:space-between; gap:16px; padding:12px 14px; }
+.info-list > div + div { border-top:1px solid #e8ecf1; }
+.info-list dt { color:#62738d; font-size:14px; }
+.info-list dd { margin:0; color:#071d3c; font-size:15px; font-weight:600; text-align:right; overflow-wrap:anywhere; }
+.info-list .cap { text-transform:capitalize; }
+.info-list .mono { font-family:monospace; font-size:12px; }
+.muted { margin:0; color:#718096; font-size:14px; }
+.order-list { margin:0; padding:0; list-style:none; border:1px solid #e0e5ec; border-radius:12px; }
+.order-list li { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:12px; padding:12px 14px; }
+.order-list li + li { border-top:1px solid #e8ecf1; }
+.order-list strong,.order-list small { display:block; }
+.order-list strong { color:#071d3c; font-size:15px; }
+.order-list small { margin-top:2px; color:#64738a; font-size:13px; }
+.order-list b { color:#d42d40; font-size:15px; }
+.o-status { padding:4px 10px; border-radius:9px; background:#f1f3f6; color:#243a5c; font-size:12px; font-weight:600; text-transform:capitalize; }
+.o-status.delivered { background:#d9fbe7; color:#009848; }
+.o-status.shipped { background:#e2edff; color:#1458de; }
+.o-status.processing,.o-status.confirmed { background:#fff7c9; color:#b47b00; }
+.o-status.pending { background:#fff0d9; color:#d86500; }
+.o-status.cancelled { background:#ffe3e3; color:#d92e40; }
+.drawer-footer { padding:18px 24px; border-top:1px solid #e1e6ec; background:#fafbfc; }
+.close-btn { width:100%; height:48px; border:1px solid #d0d9e4; border-radius:10px; background:#fff; color:#0a1830; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.close-btn:hover { background:#f2f4f7; }
+.panel-slide-enter-active,.panel-slide-leave-active { transition:transform .28s ease; }
+.panel-slide-enter-from,.panel-slide-leave-to { transform:translateX(100%); }
+.panel-fade-enter-active,.panel-fade-leave-active { transition:opacity .28s ease; }
+.panel-fade-enter-from,.panel-fade-leave-to { opacity:0; }
 </style>

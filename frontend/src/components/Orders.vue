@@ -115,35 +115,20 @@
             </td>
             <td class="amount">{{ order.total }}</td>
             <td>
-              <span :class="['status', order.status]">
-                <v-icon :icon="statusIcon(order.status)" size="16" />
-                {{ order.status }}
+              <span :class="['status', order.stage]">
+                <v-icon :icon="statusIcon(order.stage)" size="16" />
+                {{ stageLabel(order.stage) }}
               </span>
+              <small v-if="order.riderId && order.stage !== 'ready'" class="rider-line">
+                <v-icon icon="mdi-moped-outline" size="16" />
+                {{ order.riderName }}
+              </small>
             </td>
             <td>
-              <div class="row-actions">
-                <button aria-label="View order" title="View order" @click="openOrder(order)">
-                  <v-icon icon="mdi-eye-outline" />
-                </button>
-                <button
-                  v-if="order.status === 'confirmed'"
-                  class="check-btn"
-                  aria-label="Mark as delivered"
-                  title="Mark as delivered"
-                  @click="markDelivered(order)"
-                >
-                  <v-icon icon="mdi-check-circle-outline" />
-                </button>
-                <button
-                  v-if="order.status === 'delivered'"
-                  class="delete-btn"
-                  aria-label="Delete order"
-                  title="Delete order"
-                  @click="askDelete(order)"
-                >
-                  <v-icon icon="mdi-trash-can-outline" />
-                </button>
-              </div>
+              <button class="manage-btn" type="button" @click="openOrder(order)">
+                Manage
+                <v-icon icon="mdi-chevron-right" size="18" />
+              </button>
             </td>
           </tr>
           <tr v-if="!loading && filteredOrders.length === 0">
@@ -153,53 +138,138 @@
       </table>
     </div>
 
-    <v-dialog v-model="showDetails" max-width="560">
-      <v-card v-if="detailOrder" class="details-card" theme="light">
-        <div class="details-header">
-          <div>
-            <h3>Order {{ detailOrder.orderNumber }}</h3>
-            <small>{{ detailOrder.dateTime }}</small>
-          </div>
-          <span :class="['status', detailOrder.status]">
-            <v-icon :icon="statusIcon(detailOrder.status)" size="16" />
-            {{ detailOrder.status }}
-          </span>
-        </div>
+    <!-- ORDER SLIDE-IN PANEL -->
+    <Teleport to="body">
+      <v-theme-provider theme="light">
+        <Transition name="panel-fade">
+          <div v-if="showDetails" class="panel-overlay" @click="closePanel" />
+        </Transition>
 
-        <div class="details-body">
-          <div class="details-grid">
-            <div>
-              <p class="filter-label">Customer</p>
-              <strong>{{ detailOrder.customerName }}</strong>
-            </div>
-            <div>
-              <p class="filter-label">{{ detailOrder.status === 'delivered' ? 'Delivered by' : 'Assigned rider' }}</p>
-              <strong>{{ detailOrder.riderName }}</strong>
-            </div>
-            <div class="wide">
-              <p class="filter-label">Delivery address</p>
-              <strong>{{ detailOrder.address }}</strong>
-            </div>
-          </div>
+        <Transition name="panel-slide">
+          <aside v-if="showDetails && detailOrder" class="order-drawer" role="dialog" aria-label="Order details">
+            <header class="drawer-header">
+              <div>
+                <h3>Order {{ detailOrder.orderNumber }}</h3>
+                <p>{{ detailOrder.dateTime }}</p>
+              </div>
+              <button class="drawer-close" type="button" aria-label="Close order panel" @click="closePanel">
+                <v-icon icon="mdi-close" />
+              </button>
+            </header>
 
-          <p class="filter-label">Items</p>
-          <div class="details-items">
-            <div v-for="item in detailOrder.items" :key="item.id" class="details-item">
-              <span>{{ item.quantity }}× {{ item.name }}</span>
-              <b>{{ formatCurrency(item.quantity * item.price) }}</b>
+            <div class="drawer-body">
+              <span :class="['status', 'panel-status', detailOrder.stage]">
+                <v-icon :icon="statusIcon(detailOrder.stage)" size="16" />
+                {{ stageLabel(detailOrder.stage) }}
+              </span>
+
+              <div class="info-block">
+                <p class="filter-label">Customer</p>
+                <strong>{{ detailOrder.customerName }}</strong>
+                <small v-if="detailOrder.email">{{ detailOrder.email }}</small>
+              </div>
+
+              <div class="info-block">
+                <p class="filter-label">Delivery address</p>
+                <strong>{{ detailOrder.address }}</strong>
+              </div>
+
+              <div class="info-block" v-if="detailOrder.riderId">
+                <p class="filter-label">{{ detailOrder.stage === 'delivered' ? 'Delivered by' : 'Assigned rider' }}</p>
+                <strong>{{ detailOrder.riderName }}</strong>
+              </div>
+
+              <div class="info-block">
+                <p class="filter-label">Order</p>
+                <div class="details-items">
+                  <div v-for="item in detailOrder.items" :key="item.id" class="details-item">
+                    <span>{{ item.quantity }}× {{ item.name }}</span>
+                    <b>{{ formatCurrency(item.quantity * item.price) }}</b>
+                  </div>
+                  <p v-if="!detailOrder.items.length" class="details-none">No items saved for this order.</p>
+                </div>
+
+                <div class="details-total">
+                  <span>Total</span>
+                  <strong>{{ detailOrder.total }}</strong>
+                </div>
+              </div>
+
+              <div class="next-step">
+                <p class="filter-label">What to do next</p>
+
+                <template v-if="detailOrder.stage === 'pending'">
+                  <p class="step-text">A new order. Accept it to start preparing, or decline it.</p>
+                  <button class="step-btn accept wide" type="button" :disabled="busyId === detailOrder.id" @click="acceptOrder(detailOrder)">
+                    Accept order
+                  </button>
+                  <button class="step-btn decline wide" type="button" :disabled="busyId === detailOrder.id" @click="declineOrder(detailOrder)">
+                    Decline order
+                  </button>
+                </template>
+
+                <template v-else-if="detailOrder.stage === 'preparing'">
+                  <p class="step-text">This order is being prepared. Tap the button when it is ready.</p>
+                  <button class="step-btn accept wide" type="button" :disabled="busyId === detailOrder.id" @click="finishPreparing(detailOrder)">
+                    Done preparing
+                  </button>
+                </template>
+
+                <template v-else-if="detailOrder.stage === 'ready'">
+                  <p class="step-text">Choose a driver for this delivery.</p>
+
+                  <div class="rider-list">
+                    <div v-for="rider in riderCards" :key="rider.id" :class="['rider-card', { busy: rider.active > 0 }]">
+                      <div>
+                        <strong>{{ rider.name }}</strong>
+                        <small :class="rider.active > 0 ? 'busy-text' : 'free-text'">
+                          {{ rider.active > 0 ? `Busy · ${rider.active} active ${rider.active === 1 ? 'delivery' : 'deliveries'}` : 'Available' }}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        class="step-btn assign"
+                        :disabled="rider.active > 0 || assigning"
+                        @click="assignRider(rider)"
+                      >
+                        {{ assigning ? 'Assigning...' : 'Assign' }}
+                      </button>
+                    </div>
+
+                    <p v-if="!riders.length" class="details-none">
+                      No riders found. Riders are users whose role is "rider".
+                    </p>
+                    <p v-else-if="!riderCards.some((rider) => rider.active === 0)" class="details-none">
+                      All riders are busy right now. You can assign once one finishes a delivery.
+                    </p>
+                  </div>
+                </template>
+
+                <template v-else-if="detailOrder.stage === 'out_for_delivery'">
+                  <p class="step-text">{{ detailOrder.riderName }} is delivering this order.</p>
+                  <button class="step-btn accept wide" type="button" @click="markDelivered(detailOrder)">
+                    Mark as delivered
+                  </button>
+                </template>
+
+                <template v-else-if="detailOrder.stage === 'delivered'">
+                  <p class="step-text">This order was delivered. Nothing more to do.</p>
+                  <button class="step-btn decline wide" type="button" @click="askDelete(detailOrder)">
+                    Delete order
+                  </button>
+                </template>
+
+                <p v-else class="step-text">This order was cancelled. Nothing more to do.</p>
+              </div>
             </div>
-            <p v-if="!detailOrder.items.length" class="details-none">No items saved for this order.</p>
-          </div>
 
-          <div class="details-total">
-            <span>Total</span>
-            <strong>{{ detailOrder.total }}</strong>
-          </div>
-
-          <button type="button" class="filter-reset" @click="showDetails = false">Close</button>
-        </div>
-      </v-card>
-    </v-dialog>
+            <footer class="drawer-footer">
+              <button class="cancel-btn" type="button" @click="closePanel">Close</button>
+            </footer>
+          </aside>
+        </Transition>
+      </v-theme-provider>
+    </Teleport>
 
     <v-dialog v-model="showDelete" max-width="420" :persistent="deleting">
       <v-card class="date-dialog">
@@ -216,7 +286,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 
 type OrderRow = {
@@ -252,6 +322,7 @@ type Order = {
   items: OrderItem[]
   total: string
   status: string
+  stage: string
   initial: string
 }
 
@@ -261,7 +332,7 @@ const emit = defineEmits<{ notice: [message: string] }>()
 const orders = ref<Order[]>([])
 const loading = ref(false)
 const showFilter = ref(false)
-const statusFilter = ref<'all' | 'undelivered' | 'delivered'>('all')
+const statusFilter = ref<string>('all')
 const sortOrder = ref<'newest' | 'oldest'>('newest')
 const showDelete = ref(false)
 const deleting = ref(false)
@@ -271,9 +342,35 @@ const detailOrder = ref<Order | null>(null)
 
 const statusOptions = [
   { value: 'all', label: 'All' },
-  { value: 'undelivered', label: 'Not delivered' },
+  { value: 'pending', label: 'New orders' },
+  { value: 'preparing', label: 'Preparing' },
+  { value: 'ready', label: 'Ready' },
+  { value: 'out_for_delivery', label: 'Out for delivery' },
   { value: 'delivered', label: 'Delivered' },
-] as const
+  { value: 'cancelled', label: 'Cancelled' },
+]
+
+// Order steps: pending > preparing > ready > out_for_delivery > delivered (or cancelled)
+// Older status words from the old flow are shown under the closest new step.
+function stageOf(status: string) {
+  if (status === 'processing') return 'preparing'
+  if (status === 'shipped' || status === 'confirmed') return 'out_for_delivery'
+  if (['pending', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'].includes(status)) return status
+  return 'pending'
+}
+
+function stageLabel(stage: string) {
+  return (
+    {
+      pending: 'New order',
+      preparing: 'Preparing',
+      ready: 'Ready',
+      out_for_delivery: 'Out for delivery',
+      delivered: 'Delivered',
+      cancelled: 'Cancelled',
+    } as Record<string, string>
+  )[stage] ?? stage
+}
 
 const sortOptions = [
   { value: 'newest', label: 'Newest first' },
@@ -283,9 +380,6 @@ const sortOptions = [
 const filterActive = computed(
   () => statusFilter.value !== 'all' || sortOrder.value !== 'newest',
 )
-function isDeliveredGroup(status: string) {
-  return status === 'delivered' || status === 'confirmed'
-}
 
 const showDate = ref(false)
 const dateFrom = ref('')
@@ -315,11 +409,8 @@ function resetDates() {
 const filteredOrders = computed(() => {
   let list = orders.value
 
-  // "Confirmed" orders are grouped with "Delivered" in this filter
-  if (statusFilter.value === 'delivered') {
-    list = list.filter((o) => isDeliveredGroup(o.status))
-  } else if (statusFilter.value === 'undelivered') {
-    list = list.filter((o) => !isDeliveredGroup(o.status))
+  if (statusFilter.value !== 'all') {
+    list = list.filter((o) => o.stage === statusFilter.value)
   }
 
   if (dateFrom.value) {
@@ -355,6 +446,7 @@ function resetFilter() {
 }
 
 function askDelete(order: Order) {
+  showDetails.value = false
   deleteTarget.value = order
   showDelete.value = true
 }
@@ -400,11 +492,12 @@ function formatCurrency(value: number | string | null) {
 function statusIcon(status: string) {
   return (
     {
+      pending: 'mdi-bell-outline',
+      preparing: 'mdi-chef-hat',
+      ready: 'mdi-package-variant-closed',
+      out_for_delivery: 'mdi-truck-delivery-outline',
       delivered: 'mdi-check-circle-outline',
-      confirmed: 'mdi-check-decagram-outline',
-      shipped: 'mdi-truck-outline',
-      processing: 'mdi-clock-outline',
-      pending: 'mdi-alert-outline',
+      cancelled: 'mdi-close-circle-outline',
     } as Record<string, string>
   )[status] ?? 'mdi-circle-outline'
 }
@@ -462,12 +555,13 @@ function mapOrder(row: OrderRow): Order {
     items,
     total: formatCurrency(row.total),
     status,
+    stage: stageOf(status),
     initial,
   }
 }
 
-async function loadOrders() {
-  loading.value = true
+async function loadOrders(quiet = false) {
+  if (!quiet) loading.value = true
 
   try {
     const readOrders = (columns: string) =>
@@ -494,7 +588,7 @@ async function loadOrders() {
     console.error('Load orders failed:', error)
     emit('notice', message)
   } finally {
-    loading.value = false
+    if (!quiet) loading.value = false
   }
 }
 
@@ -597,6 +691,8 @@ async function addToSold(order: Order) {
 async function markDelivered(order: Order) {
   if (!confirm(`Mark order ${order.orderNumber} as delivered?`)) return
 
+  showDetails.value = false
+
   loading.value = true
 
   try {
@@ -611,7 +707,10 @@ async function markDelivered(order: Order) {
     if (error) throw error
 
     const target = orders.value.find((o) => o.id === order.id)
-    if (target) target.status = 'delivered'
+    if (target) {
+      target.status = 'delivered'
+      target.stage = 'delivered'
+    }
 
     if (!updated || updated.length === 0) {
       emit('notice', `Order ${order.orderNumber} was already delivered.`)
@@ -649,12 +748,141 @@ async function markDelivered(order: Order) {
   }
 }
 
+// ---- Order steps handled by the admin ----
+
+const busyId = ref('')
+const assigning = ref(false)
+const riders = ref<{ id: string; name: string }[]>([])
+
+// Moves an order to the next step, only if nobody changed it in the meantime
+async function advance(order: Order, fields: Record<string, unknown>, stage: string, message: string) {
+  busyId.value = order.id
+
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .update(fields)
+      .eq('id', order.id)
+      .eq('status', order.status)
+      .select('id')
+
+    if (error) throw error
+
+    if (!data || data.length === 0) {
+      emit('notice', `Order ${order.orderNumber} was changed by someone else. The list was refreshed.`)
+      await loadOrders(true)
+      return false
+    }
+
+    const target = orders.value.find((o) => o.id === order.id)
+    if (target) {
+      target.status = String(fields.status)
+      target.stage = stage
+      if (fields.rider_id) target.riderId = String(fields.rider_id)
+    }
+
+    emit('notice', message)
+    return true
+  } catch (error: unknown) {
+    console.error('Order update failed:', error)
+    const text = (error as { message?: string })?.message ?? 'Could not update the order.'
+    emit(
+      'notice',
+      /check constraint/i.test(text)
+        ? `The orders table does not allow the status "${String(fields.status)}" yet. Ask me for the SQL that allows it.`
+        : text,
+    )
+    return false
+  } finally {
+    busyId.value = ''
+  }
+}
+
+function acceptOrder(order: Order) {
+  return advance(order, { status: 'preparing' }, 'preparing', `Order ${order.orderNumber} accepted. It is now being prepared.`)
+}
+
+async function declineOrder(order: Order) {
+  if (!confirm(`Decline order ${order.orderNumber}? The customer's order will be cancelled.`)) return
+  if (await advance(order, { status: 'cancelled' }, 'cancelled', `Order ${order.orderNumber} declined.`)) closePanel()
+}
+
+async function finishPreparing(order: Order) {
+  if (await advance(order, { status: 'ready' }, 'ready', `Order ${order.orderNumber} is ready. Choose a driver.`)) {
+    await loadRiders()
+  }
+}
+
+function closePanel() {
+  if (!assigning.value) showDetails.value = false
+}
+
+async function loadRiders() {
+  try {
+    const { data, error } = await supabase.from('profiles').select('id, full_name, role').ilike('role', 'rider')
+    if (error) throw error
+
+    riders.value = ((data || []) as { id: string; full_name: string | null }[]).map((row) => ({
+      id: row.id,
+      name: row.full_name?.trim() || 'Unnamed rider',
+    }))
+  } catch (error: unknown) {
+    console.error('Loading riders failed:', error)
+  }
+}
+
+// A rider is free when none of their orders is currently out for delivery
+const riderCards = computed(() =>
+  riders.value
+    .map((rider) => ({
+      ...rider,
+      active: orders.value.filter((o) => o.riderId === rider.id && o.stage === 'out_for_delivery').length,
+    }))
+    .sort((a, b) => a.active - b.active || a.name.localeCompare(b.name)),
+)
+
+async function assignRider(rider: { id: string; name: string }) {
+  const order = detailOrder.value
+  if (!order) return
+
+  assigning.value = true
+
+  const done = await advance(
+    order,
+    { status: 'out_for_delivery', rider_id: rider.id },
+    'out_for_delivery',
+    `Order ${order.orderNumber} assigned to ${rider.name}.`,
+  )
+
+  if (done) {
+    const target = orders.value.find((o) => o.id === order.id)
+    if (target) target.riderName = rider.name
+    showDetails.value = false
+  }
+
+  assigning.value = false
+}
+
 function openOrder(order: Order) {
   detailOrder.value = order
   showDetails.value = true
+  if (order.stage === 'ready') loadRiders()
 }
 
-onMounted(loadOrders)
+// Orders changed by customers or riders show up without refreshing
+let ordersChannel: ReturnType<typeof supabase.channel> | null = null
+
+onMounted(() => {
+  loadOrders()
+  ordersChannel = supabase
+    .channel('orders-page')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => loadOrders(true))
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (ordersChannel) supabase.removeChannel(ordersChannel)
+})
 </script>
 
 <style scoped>
@@ -808,6 +1036,30 @@ td small {
   background: #d9fae7;
   color: #009a48;
   border: 1px solid #a8efca;
+}
+
+.preparing {
+  background: #fff7c9;
+  color: #c68b00;
+  border: 1px solid #f8df69;
+}
+
+.ready {
+  background: #e0edff;
+  color: #1459df;
+  border: 1px solid #c1dcff;
+}
+
+.out_for_delivery {
+  background: #f0e2ff;
+  color: #7b2fd0;
+  border: 1px solid #dcc0f8;
+}
+
+.cancelled {
+  background: #f1f3f6;
+  color: #62738d;
+  border: 1px solid #dfe5ec;
 }
 
 .confirmed {
@@ -1098,6 +1350,124 @@ td small {
   background: #d42e40 !important;
   color: #fff !important;
 }
+
+/* Manage button (one button per row) */
+.order-toolbar .manage-btn,
+.manage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 38px;
+  padding: 0 12px 0 16px;
+  border: 1px solid #d0d9e4;
+  border-radius: 10px;
+  background: #fff;
+  color: #0a1830;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.manage-btn:hover { border-color: #d42e40; background: #fff5f6; color: #d42e40; }
+
+/* Slide-in order panel */
+.panel-overlay { position: fixed; inset: 0; z-index: 1400; background: rgba(7, 29, 60, 0.35); }
+
+.order-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 100vw);
+  background: #fff;
+  box-shadow: -12px 0 32px rgba(11, 32, 62, 0.18);
+}
+
+.drawer-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 24px; background: #d9323f; color: #fff; }
+.drawer-header h3 { margin: 0; font-size: 22px; }
+.drawer-header p { margin: 4px 0 0; color: rgba(255, 255, 255, 0.88); font-size: 14px; }
+.drawer-close { display: grid; flex: 0 0 36px; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.18); color: #fff; cursor: pointer; }
+.drawer-close:hover { background: rgba(255, 255, 255, 0.3); }
+.drawer-body { display: flex; flex: 1; flex-direction: column; gap: 18px; padding: 24px; overflow-y: auto; }
+.drawer-footer { display: flex; padding: 18px 24px; border-top: 1px solid #e1e6ec; background: #fafbfc; }
+.cancel-btn { flex: 1; height: 48px; border: 1px solid #d0d9e4; border-radius: 10px; background: #fff; color: #0a1830; font-size: 15px; font-weight: 700; cursor: pointer; }
+.cancel-btn:hover { background: #f2f4f7; }
+
+.panel-slide-enter-active, .panel-slide-leave-active { transition: transform 0.28s ease; }
+.panel-slide-enter-from, .panel-slide-leave-to { transform: translateX(100%); }
+.panel-fade-enter-active, .panel-fade-leave-active { transition: opacity 0.28s ease; }
+.panel-fade-enter-from, .panel-fade-leave-to { opacity: 0; }
+
+.panel-status { align-self: flex-start; }
+.info-block strong { display: block; color: #081d3d; font-size: 16px; }
+.info-block small { display: block; margin-top: 3px; color: #62738d; font-size: 14px; }
+.info-block .filter-label { margin: 0 0 6px; }
+.next-step { padding: 16px; border: 1px solid #f4c3c9; border-radius: 14px; background: #fff5f6; }
+.next-step .filter-label { margin: 0 0 8px; }
+.step-text { margin: 0 0 12px; color: #2f496b; font-size: 15px; line-height: 1.5; }
+.step-btn.wide { display: block; width: 100%; height: 46px; margin-top: 10px; font-size: 15px; }
+
+/* Order step buttons */
+.row-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.row-actions .step-btn,
+.step-btn {
+  width: auto;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.row-actions .step-btn.accept,
+.step-btn.accept { background: #009a48; }
+.row-actions .step-btn.accept:hover,
+.step-btn.accept:hover { background: #008a40; }
+.row-actions .step-btn.assign,
+.step-btn.assign { background: #d42e40; }
+.row-actions .step-btn.assign:hover,
+.step-btn.assign:hover { background: #bd2636; }
+.row-actions .step-btn.decline,
+.step-btn.decline { border: 1px solid #e999a3; background: #fff; color: #d42e40; }
+.row-actions .step-btn.decline:hover,
+.step-btn.decline:hover { background: #fff5f6; }
+.step-btn:disabled { cursor: not-allowed; opacity: .5; }
+
+.rider-line { display: flex; align-items: center; gap: 5px; }
+
+.rider-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 8px; }
+
+.rider-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid #dfe5ec;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.rider-card.busy { background: #fafbfc; }
+.rider-card strong { display: block; color: #081d3d; font-size: 16px; }
+.rider-card small { display: block; margin-top: 3px; font-size: 13px; font-weight: 600; }
+.free-text { color: #009a48; }
+.busy-text { color: #df5b00; }
+.filter-reset:disabled { cursor: not-allowed; opacity: .5; }
 
 /* Responsive */
 @media (max-width: 860px) {

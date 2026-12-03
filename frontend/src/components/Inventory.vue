@@ -56,18 +56,15 @@
                   <span v-else class="expand-button-placeholder" />
 
                   <span class="product-icon">
-                    <img
-                      v-if="group.image"
-                      :src="group.image"
-                      :alt="group.name"
-                      class="product-image"
-                    />
-                    <v-icon v-else icon="mdi-cube-outline" />
+                    <v-icon icon="mdi-cube-outline" />
                   </span>
 
                   <span>
                     <strong>{{ group.name }}</strong>
                     <small v-if="group.hasVariants">{{ group.items.length }} variants</small>
+                    <span v-if="group.missingPhoto" class="no-photo-pill">
+                      {{ group.hasVariants ? `${group.missingPhoto} of ${group.items.length} missing a photo` : 'No photo' }}
+                    </span>
                   </span>
                 </div>
               </td>
@@ -76,9 +73,9 @@
               <td>
                 <em
                   v-if="!group.hasVariants"
-                  :class="group.hasLowStock ? 'low' : 'in-stock'"
+                  :class="stockClass(group.totalStock)"
                 >
-                  {{ group.hasLowStock ? 'Low Stock' : 'In Stock' }}
+                  {{ stockLabel(group.totalStock) }}
                 </em>
               </td>
               <td>
@@ -98,16 +95,19 @@
               <tr v-for="item in group.items" :key="item.id" class="variant-row">
                 <td>
                   <div class="variant-name">
-                    <span class="variant-branch">↳</span>
+                    <span class="variant-label">{{ item.name }}</span>
                     <span v-if="item.category" class="variant-pill category-pill">{{ item.category }}</span>
                     <span v-if="item.size" class="variant-pill size-pill">{{ item.size }}</span>
+                    <span v-if="!item.image" class="no-photo-pill">
+                      No photo
+                    </span>
                   </div>
                 </td>
                 <td class="stock-number">{{ item.stock }}</td>
                 <td class="stock-number">{{ item.sold }}</td>
                 <td>
-                  <em :class="item.stock < LOW_STOCK_THRESHOLD ? 'low' : 'in-stock'">
-                    {{ item.stock < LOW_STOCK_THRESHOLD ? 'Low Stock' : 'In Stock' }}
+                  <em :class="stockClass(item.stock)">
+                    {{ stockLabel(item.stock) }}
                   </em>
                 </td>
                 <td>
@@ -175,7 +175,24 @@
               <div class="pick-field">
                 <p class="pick-caption">{{ field.label }}</p>
 
+                <v-text-field
+                  v-if="isTyping(field)"
+                  :model-value="typingValue(field)"
+                  :placeholder="field.key === 'category' ? 'Type the new category, e.g. Garlic' : 'Type the new size, e.g. Jumbo'"
+                  :aria-label="`New ${field.key}`"
+                  variant="outlined"
+                  density="comfortable"
+                  color="#d42e40"
+                  hide-details
+                  autofocus
+                  append-inner-icon="mdi-close"
+                  :disabled="saving"
+                  @update:model-value="setTyping(field, $event)"
+                  @click:append-inner="choose(field.key, '')"
+                />
+
                 <v-menu
+                  v-else
                   location="bottom start"
                   offset="6"
                   :model-value="openMenu === field.key"
@@ -230,34 +247,6 @@
                   </div>
                 </v-menu>
               </div>
-
-              <div v-if="field.key === 'category' && categoryChoice === NEW_CATEGORY" class="pick-field">
-                <p class="pick-caption">New Category Name</p>
-                <v-text-field
-                  v-model="newCategoryText"
-                  placeholder="Example: Garlic"
-                  aria-label="New category name"
-                  variant="outlined"
-                  density="comfortable"
-                  color="#d42e40"
-                  hide-details
-                  :disabled="saving"
-                />
-              </div>
-
-              <div v-if="field.key === 'size' && sizeChoice === NEW_SIZE" class="pick-field">
-                <p class="pick-caption">New Size</p>
-                <v-text-field
-                  v-model="newSizeText"
-                  placeholder="Example: Jumbo"
-                  aria-label="New size"
-                  variant="outlined"
-                  density="comfortable"
-                  color="#d42e40"
-                  hide-details
-                  :disabled="saving"
-                />
-              </div>
             </template>
 
             <div class="pick-field">
@@ -272,6 +261,27 @@
                 hide-details
                 :disabled="saving || !priceNeeded"
               />
+            </div>
+
+            <div class="pick-field">
+              <p class="pick-caption">{{ priceNeeded ? 'Add Photo' : 'Photo - only for new items' }}</p>
+              <v-file-input
+                v-model="addImageFile"
+                :placeholder="priceNeeded ? 'Choose an image' : 'Not needed'"
+                aria-label="Product photo"
+                accept="image/png,image/jpeg,image/webp"
+                prepend-icon=""
+                variant="outlined"
+                density="comfortable"
+                color="#d42e40"
+                hide-details
+                :disabled="saving || !priceNeeded"
+                @update:model-value="previewAddImage"
+              />
+            </div>
+
+            <div v-if="addImagePreview && priceNeeded" class="image-preview">
+              <img :src="addImagePreview" alt="Selected product photo preview" />
             </div>
 
             <div class="pick-field">
@@ -368,8 +378,12 @@
             </header>
 
             <div class="drawer-body">
-              <div class="pick-field">
+              <div v-if="!editForm.image" class="pick-field">
                 <p class="pick-caption">Product Image</p>
+                <p v-if="!imagePreviewUrl" class="photo-warning">
+                  <v-icon icon="mdi-image-off-outline" size="18" />
+                  This product has no photo yet. Add one below.
+                </p>
                 <v-file-input
                   v-model="editForm.imageFile"
                   placeholder="Choose an image"
@@ -386,7 +400,15 @@
               </div>
 
               <div v-if="imagePreviewUrl" class="image-preview">
-                <img :src="imagePreviewUrl" alt="Selected product preview" />
+                <img
+                  v-if="!failedImages.includes(imagePreviewUrl)"
+                  :src="imagePreviewUrl"
+                  alt="Selected product preview"
+                  @error="markImageFailed(imagePreviewUrl)"
+                />
+                <p v-else class="image-error">
+                  This picture could not be loaded. If it was already saved, the storage bucket may not be public.
+                </p>
               </div>
 
               <button
@@ -601,6 +623,15 @@ const showRemoveCategory = ref(false)
 const removing = ref(false)
 const categoryToRemove = ref('')
 const imagePreviewUrl = ref('')
+const failedImages = ref<string[]>([])
+const addImageFile = ref<File | File[] | null>(null)
+const addImagePreview = ref('')
+const MAX_IMAGE_MB = 5
+
+function markImageFailed(url: string) {
+  if (url && !failedImages.value.includes(url)) failedImages.value = [...failedImages.value, url]
+  console.warn('Product image failed to load:', url)
+}
 
 const editForm = ref({
   id: '',
@@ -639,6 +670,7 @@ const groupedInventory = computed(() => {
       `${a.category} ${a.size}`.localeCompare(`${b.category} ${b.size}`),
     ),
     hasVariants: items.length > 1,
+    missingPhoto: items.filter((item) => !item.image).length,
     totalStock: items.reduce((sum, item) => sum + item.stock, 0),
     totalSold: items.reduce((sum, item) => sum + item.sold, 0),
     hasLowStock: items.some((item) => item.stock < LOW_STOCK_THRESHOLD),
@@ -789,6 +821,23 @@ const dropdownFields = computed<DropdownField[]>(() => {
   return fields
 })
 
+// "Add new category / size": the dropdown turns into a box you type in
+function isTyping(field: DropdownField) {
+  return (
+    (field.key === 'category' && categoryChoice.value === NEW_CATEGORY) ||
+    (field.key === 'size' && sizeChoice.value === NEW_SIZE)
+  )
+}
+
+function typingValue(field: DropdownField) {
+  return field.key === 'category' ? newCategoryText.value : newSizeText.value
+}
+
+function setTyping(field: DropdownField, value: string | null) {
+  if (field.key === 'category') newCategoryText.value = value || ''
+  else newSizeText.value = value || ''
+}
+
 function setMenu(key: string, open: boolean) {
   if (open) openMenu.value = key
   else if (openMenu.value === key) openMenu.value = null
@@ -826,6 +875,15 @@ const panelNote = computed(() => {
     : 'A new product will be created.'
 })
 
+// 0 or less = No Stock, below the low-stock level = Low Stock, otherwise In Stock
+function stockClass(stock: number) {
+  return stock <= 0 ? 'no-stock' : stock < LOW_STOCK_THRESHOLD ? 'low' : 'in-stock'
+}
+
+function stockLabel(stock: number) {
+  return stock <= 0 ? 'No Stock' : stock < LOW_STOCK_THRESHOLD ? 'Low Stock' : 'In Stock'
+}
+
 function normalizeText(value: string | null | undefined) {
   return (value || '').trim().replace(/\s+/g, ' ').toLowerCase()
 }
@@ -840,7 +898,34 @@ function toggleProductGroup(key: string) {
     : [...expandedProductGroups.value, key]
 }
 
+function clearAddImage() {
+  if (addImagePreview.value.startsWith('blob:')) URL.revokeObjectURL(addImagePreview.value)
+  addImagePreview.value = ''
+  addImageFile.value = null
+}
+
+function getAddImageFile() {
+  return Array.isArray(addImageFile.value) ? addImageFile.value[0] : addImageFile.value
+}
+
+function previewAddImage(fileValue: File | File[] | null) {
+  const file = Array.isArray(fileValue) ? fileValue[0] : fileValue
+  if (addImagePreview.value.startsWith('blob:')) URL.revokeObjectURL(addImagePreview.value)
+  addImagePreview.value = ''
+
+  if (!file) return
+
+  if (!file.type.startsWith('image/') || file.size > MAX_IMAGE_MB * 1024 * 1024) {
+    emit('notice', `Choose a PNG, JPG or WEBP picture under ${MAX_IMAGE_MB} MB.`)
+    addImageFile.value = null
+    return
+  }
+
+  addImagePreview.value = URL.createObjectURL(file)
+}
+
 function resetAddForm() {
+  clearAddImage()
   openMenu.value = null
   newMode.value = false
   productChoice.value = null
@@ -861,6 +946,7 @@ function openAdd() {
 
 function closeAdd() {
   if (saving.value) return
+  clearAddImage()
   showAdd.value = false
 }
 
@@ -1071,7 +1157,28 @@ async function createVariant(qty: number) {
     throw new Error('The product was not created. Check the insert permission (policy) on the products table.')
   }
 
-  return `Added ${formatProductLabel(name, category, size)} at ₱${price.toFixed(2)} with stock ${qty}.`
+  let photoNote = ''
+  const photo = getAddImageFile()
+
+  if (photo) {
+    try {
+      const newId = String((data[0] as { id: string }).id)
+      const imageUrl = await uploadProductImage(photo, newId)
+      const { data: updated, error: imageError } = await supabase
+        .from('products')
+        .update({ image: imageUrl })
+        .eq('id', newId)
+        .select('id')
+
+      if (imageError) throw imageError
+      if (!updated || !updated.length) throw new Error('not allowed')
+    } catch (photoError: unknown) {
+      console.error('Photo upload failed:', photoError)
+      photoNote = ' The photo could not be uploaded; add it from Edit.'
+    }
+  }
+
+  return `Added ${formatProductLabel(name, category, size)} at ₱${price.toFixed(2)} with stock ${qty}.${photoNote}`
 }
 
 async function saveStock() {
@@ -1219,6 +1326,14 @@ function clearImagePreview() {
 function previewSelectedImage(fileValue: File | File[] | null) {
   const file = Array.isArray(fileValue) ? fileValue[0] : fileValue
   clearImagePreview()
+
+  if (file && (!file.type.startsWith('image/') || file.size > MAX_IMAGE_MB * 1024 * 1024)) {
+    emit('notice', `Choose a PNG, JPG or WEBP picture under ${MAX_IMAGE_MB} MB.`)
+    editForm.value.imageFile = null
+    imagePreviewUrl.value = editForm.value.image || ''
+    return
+  }
+
   imagePreviewUrl.value = file ? URL.createObjectURL(file) : editForm.value.image || ''
 }
 
@@ -1384,7 +1499,7 @@ async function saveEdit() {
     const imageFile = getSelectedImageFile()
     if (imageFile) imageUrl = await uploadProductImage(imageFile, item.id)
 
-    const { error } = await supabase
+    const { data: saved, error } = await supabase
       .from('products')
       .update({
         category: editForm.value.category.trim() || null,
@@ -1395,8 +1510,12 @@ async function saveEdit() {
         image: imageUrl,
       })
       .eq('id', item.id)
+      .select('id')
 
     if (error) throw error
+    if (!saved || !saved.length) {
+      throw new Error('The changes were not saved. Check the update permission (policy) on the products table.')
+    }
 
     await loadInventory()
     closeEdit()
@@ -1990,6 +2109,12 @@ em {
   color: #c68b00;
 }
 
+.no-stock {
+  background: #ffe3e3;
+  border: 1px solid #f5b5bd;
+  color: #d92e40;
+}
+
 .in-stock {
   background: #d9fae7;
   border: 1px solid #a8efca;
@@ -2061,6 +2186,39 @@ em {
 
 :deep(.edit-dialog .v-label) { color: #8a8a8a; }
 
+/* Missing photo notices */
+.no-photo-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 2px 9px;
+  border: 1px solid #f8df69;
+  border-radius: 999px;
+  background: #fff7c9;
+  color: #a86f00;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.variant-name .no-photo-pill { margin-top: 0; }
+
+.photo-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  padding: 10px 12px;
+  border: 1px solid #f8df69;
+  border-radius: 10px;
+  background: #fff9d9;
+  color: #8a5d00;
+  font-size: 14px;
+  font-weight: 600;
+}
+
 /* Image preview */
 .image-preview {
   flex: 0 0 auto;
@@ -2071,6 +2229,26 @@ em {
   border: 1px solid #e0e5ec;
   border-radius: 12px;
   background: #fafbfc;
+}
+
+.image-error {
+  display: grid;
+  height: 100%;
+  margin: 0;
+  padding: 16px;
+  place-items: center;
+  color: #d42e40;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.variant-thumb {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  object-fit: cover;
 }
 
 .image-preview img {
@@ -2204,4 +2382,5 @@ em {
   .panel-header { padding-left: 18px; padding-right: 18px; }
   .panel-header h2 { font-size: 21px; }
 }
+.variant-label { color: #071d3c; font-size: 15px; font-weight: 600; }
 </style>
