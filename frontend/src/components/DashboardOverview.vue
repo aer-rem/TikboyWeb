@@ -18,10 +18,13 @@
           :aria-current="activeNav === item.label ? 'page' : undefined"
           :class="{ active: activeNav === item.label }"
           type="button"
-          @click="activeNav = item.label"
+          @click="goTo(item.label)"
         >
           <v-icon :icon="item.icon" size="25" />
           <span>{{ item.label }}</span>
+          <b v-if="navBadge(item.label)" class="nav-badge" :aria-label="`${navBadge(item.label)} new`">
+            {{ navBadge(item.label) > 99 ? '99+' : navBadge(item.label) }}
+          </b>
         </button>
       </nav>
 
@@ -130,10 +133,58 @@
             {{ exporting ? 'Exporting...' : 'Export' }}
           </button>
 
-          <button class="outline-button" type="button" @click="showDateFilter = true">
-            {{ rangeButtonLabel }}
-            <v-icon icon="mdi-chevron-down" />
-          </button>
+          <v-menu v-model="showDateFilter" :close-on-content-click="false" location="bottom end" offset="10">
+            <template #activator="{ props: periodProps }">
+              <button v-bind="periodProps" class="outline-button" type="button" aria-label="Dashboard period">
+                {{ rangeButtonLabel }}
+                <v-icon :icon="showDateFilter ? 'mdi-chevron-up' : 'mdi-chevron-down'" />
+              </button>
+            </template>
+
+            <div class="period-menu">
+              <p class="panel-label">Period</p>
+
+              <button type="button" :class="['period-option', { active: periodMode === 'year' }]" @click="chooseMonth(null)">
+                This Year
+                <v-icon v-if="periodMode === 'year'" icon="mdi-check" size="18" />
+              </button>
+              <button type="button" :class="['period-option', { active: periodMode === 'this' }]" @click="chooseMonth(monthValue(0))">
+                This Month
+                <v-icon v-if="periodMode === 'this'" icon="mdi-check" size="18" />
+              </button>
+              <button type="button" :class="['period-option', { active: periodMode === 'last' }]" @click="chooseMonth(monthValue(1))">
+                Last Month
+                <v-icon v-if="periodMode === 'last'" icon="mdi-check" size="18" />
+              </button>
+
+              <p class="panel-label period-section">Pick a month</p>
+              <button type="button" class="period-field month-trigger" aria-label="Month" @click="showMonths = !showMonths">
+                <span>{{ periodMode === 'month' ? (monthOptions.find((m) => m.value === selectedMonth)?.title || 'Choose a month') : 'Choose a month' }}</span>
+                <v-icon :icon="showMonths ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
+              </button>
+              <div v-if="showMonths" class="month-list">
+                <button
+                  v-for="month in monthOptions"
+                  :key="month.value"
+                  type="button"
+                  :class="['month-item', { active: selectedMonth === month.value && periodMode !== 'custom' }]"
+                  @click="chooseMonth(month.value)"
+                >
+                  {{ month.title }}
+                </button>
+              </div>
+
+              <p class="panel-label period-section">Custom range</p>
+              <div class="period-dates">
+                <label>From<input v-model="draftFrom" class="period-field" type="date" /></label>
+                <label>To<input v-model="draftTo" class="period-field" type="date" /></label>
+              </div>
+              <p class="period-help">Both dates must be in the same year.</p>
+              <button type="button" :class="['period-apply', { active: periodMode === 'custom' }]" @click="applyCustomRange">
+                Show this range
+              </button>
+            </div>
+          </v-menu>
         </div>
       </header>
 
@@ -271,32 +322,7 @@
       </section>
     </main>
 
-    <v-dialog v-model="showDateFilter" max-width="460">
-      <v-card class="date-dialog">
-        <v-card-title>Dashboard Period</v-card-title>
-        <v-card-text>
-          <v-select
-            v-model="selectedMonth"
-            :items="monthOptions"
-            item-title="title"
-            item-value="value"
-            label="Month"
-            variant="outlined"
-            clearable
-            @update:model-value="onMonthChange"
-          />
-          <p class="date-help">Choose a month or set a custom date range below. A custom range overrides the month.</p>
-          <v-text-field v-model="customFrom" label="From" type="date" variant="outlined" />
-          <v-text-field v-model="customTo" label="To" type="date" variant="outlined" />
-        </v-card-text>
-        <v-card-actions>
-          <v-btn variant="text" color="#d1283a" @click="clearDateFilter">Clear</v-btn>
-          <v-spacer />
-          <v-btn @click="showDateFilter = false">Cancel</v-btn>
-          <v-btn color="#d1283a" variant="flat" @click="applyDateFilter">Apply</v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <ChatWidget v-show="activeNav !== 'Analytics'" />
 
     <v-snackbar v-model="snackbar" color="#d1283a" location="top right">
       {{ notice }}
@@ -305,9 +331,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 import Analytics from '@/components/Analytics.vue'
+import ChatWidget from '@/components/ChatWidget.vue'
 import Users from '@/components/Users.vue'
 import Inventory from '@/components/Inventory.vue'
 import Messages from '@/components/Messages.vue'
@@ -406,6 +433,10 @@ const selectedMonth = ref<string | null>(null)
 const dashboardYear = ref(new Date().getFullYear())
 const customFrom = ref('')
 const customTo = ref('')
+// What is typed in the dropdown before it is applied
+const draftFrom = ref('')
+const draftTo = ref('')
+const showMonths = ref(false)
 const appliedFrom = ref('')
 const appliedTo = ref('')
 const orders = ref<DashboardOrder[]>([])
@@ -420,7 +451,7 @@ const lastSeen = ref(readLastSeen())
 let ordersChannel: ReturnType<typeof supabase.channel> | null = null
 
 // Low-stock notifications
-const LOW_STOCK_THRESHOLD = 30 // keep in sync with Inventory.vue
+const lowStockLevel = ref(30) // set on the Settings page
 const SEEN_STOCK_KEY = 'tikboy:stock-alerts-seen'
 const stockAlerts = ref<StockNotification[]>([])
 const seenStockKeys = ref<string[]>(readSeenStock())
@@ -490,6 +521,22 @@ const navigation = [
   { label: 'Messages', icon: 'mdi-message-outline' },
   { label: 'Settings', icon: 'mdi-cog-outline' },
 ]
+
+// Red number on a menu item when there is something new for that page
+function navBadge(label: string) {
+  if (label === 'Orders') return unreadOrderCount.value
+  if (label === 'Inventory') return unreadStockCount.value
+  if (label === 'Messages') return unreadMessageCount.value
+  return 0
+}
+
+// Opening Orders or Inventory counts as seeing what is new there.
+// Messages clear as you open each conversation on the Messages page.
+function goTo(label: string) {
+  activeNav.value = label
+  if (label === 'Orders') markAllRead()
+  else if (label === 'Inventory') markAllStockRead()
+}
 
 const monthOptions = computed(() => {
   const options: { title: string; value: string }[] = []
@@ -787,56 +834,72 @@ function setMonthRange(month: string | null) {
   appliedTo.value = localDateKey(end)
 }
 
-function onMonthChange() {
-  customFrom.value = ''
-  customTo.value = ''
+// "2026-03" for this month (offset 0), last month (offset 1), and so on
+function monthValue(offset: number) {
+  const date = new Date(new Date().getFullYear(), new Date().getMonth() - offset, 1)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 }
 
-function applyDateFilter() {
-  if (customFrom.value || customTo.value) {
-    if (
-      customFrom.value &&
-      customTo.value &&
-      customFrom.value > customTo.value
-    ) {
-      notify('The From date must be on or before the To date.')
-      return
-    }
+// Which choice in the dropdown is active
+const periodMode = computed<'year' | 'this' | 'last' | 'month' | 'custom'>(() => {
+  if (customFrom.value || customTo.value) return 'custom'
+  if (!selectedMonth.value) return 'year'
+  if (selectedMonth.value === monthValue(0)) return 'this'
+  if (selectedMonth.value === monthValue(1)) return 'last'
+  return 'month'
+})
 
-    const rangeYear = Number(
-      (customFrom.value || customTo.value).slice(0, 4),
-    )
+// A month (or null for the whole current year) applies right away
+function chooseMonth(value: string | null) {
+  selectedMonth.value = value
+  customFrom.value = ''
+  customTo.value = ''
+  draftFrom.value = ''
+  draftTo.value = ''
+  setMonthRange(value)
+  showDateFilter.value = false
+}
 
-    // Keep the January–December chart within one year.
-    if (
-      customFrom.value &&
-      customTo.value &&
-      customFrom.value.slice(0, 4) !== customTo.value.slice(0, 4)
-    ) {
-      notify('Choose dates within the same year for the monthly chart.')
-      return
-    }
+function applyCustomRange() {
+  const from = draftFrom.value
+  const to = draftTo.value
 
-    dashboardYear.value = rangeYear
-    appliedFrom.value = customFrom.value || `${rangeYear}-01-01`
-    appliedTo.value = customTo.value || `${rangeYear}-12-31`
-  } else {
-    setMonthRange(selectedMonth.value)
+  if (!from && !to) {
+    notify('Pick a From or To date first.')
+    return
   }
 
-  showDateFilter.value = false
-}
+  if (from && to && from > to) {
+    notify('The From date must be on or before the To date.')
+    return
+  }
 
-function clearDateFilter() {
+  // Keep the January–December chart within one year.
+  if (from && to && from.slice(0, 4) !== to.slice(0, 4)) {
+    notify('Choose dates within the same year for the monthly chart.')
+    return
+  }
+
+  const rangeYear = Number((from || to).slice(0, 4))
+
   selectedMonth.value = null
-  customFrom.value = ''
-  customTo.value = ''
-
-  // Clear returns to the full current year, not all-time data.
-  setYearRange()
-
+  customFrom.value = from
+  customTo.value = to
+  dashboardYear.value = rangeYear
+  appliedFrom.value = from || `${rangeYear}-01-01`
+  appliedTo.value = to || `${rangeYear}-12-31`
   showDateFilter.value = false
 }
+
+// Opening the dropdown shows the range that is currently applied
+watch(showDateFilter, (open) => {
+  if (open) {
+    draftFrom.value = customFrom.value
+    draftTo.value = customTo.value
+  } else {
+    showMonths.value = false
+  }
+})
 
 async function loadDashboard() {
   loading.value = true
@@ -1146,7 +1209,19 @@ function productLabel(name: string, category: string | null, size: string | null
   return variant ? `${name} (${variant})` : name
 }
 
+// The low-stock level is set on the Settings page (falls back to 30)
+async function loadLowStockLevel() {
+  try {
+    const { data } = await supabase.from('store_settings').select('low_stock_level').eq('id', 1).maybeSingle()
+    const level = Number((data as { low_stock_level?: number } | null)?.low_stock_level)
+    if (Number.isFinite(level) && level > 0) lowStockLevel.value = Math.floor(level)
+  } catch {
+    // keep the default
+  }
+}
+
 async function loadStockAlerts() {
+  await loadLowStockLevel()
   const { data, error } = await supabase
     .from('products')
     .select('id, name, category, size, stock')
@@ -1167,7 +1242,7 @@ async function loadStockAlerts() {
         out: stock <= 0,
       }
     })
-    .filter((alert) => alert.stock < LOW_STOCK_THRESHOLD)
+    .filter((alert) => alert.stock < lowStockLevel.value)
     .sort((a, b) => a.stock - b.stock || a.label.localeCompare(b.label)) // emptiest first
 
   // Forget "seen" entries that no longer apply so the list doesn't grow forever
@@ -1278,6 +1353,7 @@ button:disabled { cursor:not-allowed; opacity:.65; }
 nav { flex:1; overflow-y:auto; padding:20px 16px; scrollbar-color:#c4cad3 transparent; }
 nav button,.logout { display:flex; align-items:center; gap:15px; width:100%; min-height:52px; padding:0 18px; border:0; border-radius:13px; background:transparent; color:#44536a; font-size:16px; font-weight:600; text-align:left; }
 nav button + button { margin-top:5px; }
+nav button { position:relative; }
 nav button:hover,.logout:hover { background:#f4f6f9; }
 nav button.active { background:linear-gradient(135deg,#ea3b4b,#d8273a); box-shadow:0 10px 18px rgba(209,40,58,.2); color:#fff; }
 .sidebar-bottom { padding:18px; border-top:1px solid #eef0f3; background:#fff; }
@@ -1454,6 +1530,27 @@ h2 { font-size:23px; }
   }
 }
 
+/* Red number on the sidebar */
+.nav-badge { display:grid; flex:0 0 auto; min-width:24px; height:24px; margin-left:auto; padding:0 7px; place-items:center; border-radius:999px; background:#d1283a; color:#fff; font-size:12px; font-weight:700; line-height:1; }
+nav button.active .nav-badge { background:#fff; color:#d1283a; }
+.sidebar-collapsed .nav-badge { position:absolute; top:5px; right:9px; min-width:20px; height:20px; margin:0; padding:0 5px; border:2px solid #fff; font-size:11px; }
+.sidebar-collapsed nav button.active .nav-badge { background:#fff; border-color:#d1283a; }
+
+/* Period dropdown */
+.period-menu { width:300px; max-width:calc(100vw - 32px); padding:14px; border:1px solid #dfe5ec; border-radius:14px; background:#fff; box-shadow:0 8px 24px rgba(11,32,62,.12); }
+.period-section { margin-top:14px; padding-top:12px; border-top:1px solid #e8ecf1; }
+.period-option { display:flex; align-items:center; justify-content:space-between; width:100%; height:40px; padding:0 12px; border:0; border-radius:8px; background:transparent; color:#0a1830; font-size:15px; font-weight:600; text-align:left; }
+.period-option:hover { background:#f2f4f7; }
+.period-option.active { background:#fff5f6; color:#d42e40; }
+.period-field { width:100%; height:40px; padding:0 10px; border:1px solid #d1d9e4; border-radius:8px; background:#fff; color:#122947; font:inherit; font-size:15px; color-scheme:light; }
+.period-field:focus { border-color:#d42e40; outline:none; }
+.period-dates { display:flex; gap:8px; }
+.period-dates label { flex:1; min-width:0; color:#62738d; font-size:12px; font-weight:700; }
+.period-dates .period-field { margin-top:4px; padding:0 6px; font-size:14px; }
+.period-help { margin:8px 0 0; color:#718096; font-size:12px; }
+.period-apply { width:100%; height:42px; margin-top:10px; border:0; border-radius:10px; background:#d42e40; color:#fff; font-size:15px; font-weight:700; }
+.period-apply:hover { background:#bd2636; }
+
 /* Notification types */
 .notification-tabs { display:flex; gap:6px; margin-bottom:10px; padding:4px; border:1px solid #dfe5ec; border-radius:12px; background:#f6f8fa; }
 .notification-tab { display:flex; flex:1; align-items:center; justify-content:center; gap:5px; min-width:0; height:34px; padding:0 4px; border:0; border-radius:9px; background:transparent; color:#355173; font-size:12px; font-weight:700; }
@@ -1480,4 +1577,19 @@ h2 { font-size:23px; }
 .notification-item.order.unread .notification-text strong { color:#1263ed; }
 .notification-item.stock.unread .notification-text strong { color:#c25700; }
 .notification-item.stock.out.unread .notification-text strong { color:#d92e40; }
+/* Compact period menu */
+.period-menu { width:250px; padding:10px; }
+.period-menu .panel-label { margin:2px 0 6px; font-size:11px; }
+.period-menu .panel-label.period-section { margin-top:10px; padding-top:8px; }
+.period-option { height:34px; padding:0 10px; font-size:14px; }
+.period-field { height:34px; font-size:14px; }
+.period-dates .period-field { padding:0 4px; font-size:13px; }
+.period-dates label { font-size:11px; }
+.period-help { margin:6px 0 0; font-size:11px; }
+.period-apply { height:36px; margin-top:8px; font-size:14px; }
+.month-list { max-height:150px; margin-top:4px; padding:4px; overflow-y:auto; border:1px solid #e3e8ef; border-radius:8px; }
+.month-item { display:block; width:100%; height:30px; padding:0 8px; border:0; border-radius:6px; background:transparent; color:#0a1830; font:inherit; font-size:14px; text-align:left; }
+.month-item:hover { background:#f2f4f7; }
+.month-item.active { background:#fff5f6; color:#d42e40; font-weight:700; }
+.month-trigger { display:flex; align-items:center; justify-content:space-between; text-align:left; }
 </style>

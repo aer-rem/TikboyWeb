@@ -75,19 +75,26 @@
       <div class="forecast-head">
         <div>
           <h2>Income Forecast</h2>
-          <p class="period">Prediction for {{ nextMonthLabel }}, based on delivered orders</p>
+          <p class="period">Prediction for {{ nextMonthLabel }} and the months after, based on delivered orders</p>
         </div>
         <span :class="['forecast-badge', forecastLevel]">{{ forecastBadge }}</span>
       </div>
 
       <div class="forecast-grid">
         <div class="forecast-main">
-          <span>Predicted income</span>
+          <span>Predicted income for {{ nextMonthLabel }}</span>
           <strong>{{ forecast ? formatCurrency(forecast.value) : 'Not enough data yet' }}</strong>
           <small v-if="forecast">
             Likely between {{ formatCurrency(forecast.low) }} and {{ formatCurrency(forecast.high) }}
           </small>
-          <small v-else>Needs {{ MIN_ROUGH }} completed months of delivered orders.</small>
+          <small v-else>Needs at least 1 finished month with delivered orders.</small>
+
+          <ul v-if="forecastMonths.length > 1" class="forecast-list">
+            <li v-for="point in forecastMonths.slice(1)" :key="point.label">
+              <span>{{ point.label }}</span>
+              <b>{{ formatCurrency(point.value) }}</b>
+            </li>
+          </ul>
         </div>
 
         <div class="forecast-progress">
@@ -99,17 +106,40 @@
       </div>
 
       <div class="chat">
-        <p class="chat-title">Ask the forecast assistant</p>
+        <p class="chat-title">Ask the assistant</p>
 
         <div ref="chatBox" class="chat-messages">
-          <div v-for="(message, index) in chatMessages" :key="index" :class="['chat-bubble', message.role]">
+          <div v-for="(message, index) in chatMessages" :key="index" :class="['chat-bubble', message.role, { failed: message.error }]">
             {{ message.text }}
           </div>
+          <div v-if="chatLoading" class="chat-bubble bot typing">Thinking...</div>
         </div>
 
         <div class="chat-chips">
-          <button v-for="question in QUESTIONS" :key="question.id" type="button" @click="ask(question)">
+          <button
+            v-for="question in QUESTIONS"
+            :key="question.id"
+            type="button"
+            :disabled="chatLoading"
+            @click="ask(question)"
+          >
             {{ question.label }}
+          </button>
+        </div>
+
+        <div class="chat-input-row">
+          <input
+            v-model="chatInput"
+            type="text"
+            maxlength="500"
+            placeholder="Ask about your sales, orders, products or forecast..."
+            aria-label="Message to the assistant"
+            :disabled="chatLoading"
+            @keydown.enter.prevent="submitChat"
+          />
+          <button type="button" :disabled="chatLoading || !chatInput.trim()" @click="submitChat">
+            <v-icon icon="mdi-send" size="20" />
+            Send
           </button>
         </div>
       </div>
@@ -153,14 +183,22 @@ function categoryColor(index: number) {
 }
 
 type RevenueMonth = { key: string; label: string; revenue: number }
-type ChatMessage = { role: 'user' | 'bot'; text: string }
+type ForecastPoint = { label: string; value: number; low: number; high: number }
+type ChatMessage = { role: 'user' | 'bot'; text: string; error?: boolean }
 
-// The forecast needs completed months only. 3 months gives a rough guess, 6 a trend-based one.
-const MIN_ROUGH = 3
+// A prediction is made from even 1 finished month (rough, wide range).
+// From 6 months the trend line is used as well.
+const MIN_ROUGH = 1
 const MIN_GOOD = 6
+const FORECAST_AHEAD = 3
+
+// Name of the Supabase Edge Function that talks to Groq (the API key stays on the server)
+const CHAT_FUNCTION = 'groq-forecast'
+const MAX_HISTORY = 10
 
 const QUESTIONS = [
   { id: 'next', label: "Predict next month's income" },
+  { id: 'next3', label: 'Predict the next 3 months' },
   { id: 'trend', label: 'Is my income going up or down?' },
   { id: 'best', label: 'Which month earned the most?' },
   { id: 'how', label: 'How does this work?' },
@@ -168,11 +206,14 @@ const QUESTIONS = [
 
 const loading = ref(false)
 const revenueHistory = ref<RevenueMonth[]>([])
+const monthToDate = ref(0)
 const chatBox = ref<HTMLElement | null>(null)
+const chatInput = ref('')
+const chatLoading = ref(false)
 const chatMessages = ref<ChatMessage[]>([
   {
     role: 'bot',
-    text: 'Hi! I predict next month\'s income from your past delivered orders. Pick a question below.',
+    text: "Hi! I can predict your income and answer questions about your sales, orders, customers and products. Pick a question below or type your own.",
   },
 ])
 const monthly = ref<MonthPoint[]>([])
@@ -282,7 +323,7 @@ const progressPercent = computed(() => Math.min(100, Math.round((monthsOfData.va
 const progressNote = computed(() => {
   if (forecastLevel.value === 'good') return 'Enough history for a trend. It keeps improving as months are added.'
   if (forecastLevel.value === 'rough') return `Rough guess for now. ${MIN_GOOD - monthsOfData.value} more month(s) for a trend-based one.`
-  return `${MIN_ROUGH - monthsOfData.value} more month(s) until the first rough guess.`
+  return 'No finished month with delivered orders yet. The first one counts after this month ends.'
 })
 
 const nextMonthLabel = computed(() => {
@@ -290,15 +331,17 @@ const nextMonthLabel = computed(() => {
   return monthLabel(new Date(now.getFullYear(), now.getMonth() + 1, 1))
 })
 
-const forecast = computed(() => {
+// Predicted income for the next few months, from whatever finished months exist.
+// Few months: the recent average with a wide range. 6+ months: trend line blended with the average.
+const forecastMonths = computed<ForecastPoint[]>(() => {
   const values = revenueHistory.value.slice(-12).map((month) => month.revenue)
   const n = values.length
 
-  if (n < MIN_ROUGH) return null
+  if (n < MIN_ROUGH) return []
 
   const recentAverage = mean(values.slice(-3))
-  let value = recentAverage
-  let spread = Math.sqrt(mean(values.map((v) => (v - mean(values)) ** 2)))
+  let predict = (_ahead: number) => recentAverage
+  let spread: number
 
   if (n >= MIN_GOOD) {
     // Straight line through the past months, blended with the recent average to stay calm
@@ -315,17 +358,37 @@ const forecast = computed(() => {
     const slope = bottom ? top / bottom : 0
     const intercept = yMean - slope * xMean
 
-    value = Math.max(0, (intercept + slope * n + recentAverage) / 2)
+    predict = (ahead) => Math.max(0, (intercept + slope * (n + ahead) + recentAverage) / 2)
     spread = Math.sqrt(mean(values.map((y, i) => (y - (intercept + slope * i)) ** 2)))
+  } else {
+    // Little data: keep the range wide (at least 25%, or 50% with a single month)
+    const average = mean(values)
+    const deviation = Math.sqrt(mean(values.map((v) => (v - average) ** 2)))
+    spread = Math.max(deviation, recentAverage * (n === 1 ? 0.5 : 0.25))
   }
 
-  return { value, low: Math.max(0, value - spread), high: value + spread }
+  const now = new Date()
+
+  return Array.from({ length: FORECAST_AHEAD }, (_, ahead) => {
+    const value = predict(ahead)
+    // Further months are less certain, so their range grows
+    const width = spread * (1 + 0.15 * ahead)
+
+    return {
+      label: monthLabel(new Date(now.getFullYear(), now.getMonth() + 1 + ahead, 1)),
+      value,
+      low: Math.max(0, value - width),
+      high: value + width,
+    }
+  })
 })
+
+const forecast = computed(() => forecastMonths.value[0] ?? null)
 
 function trendAnswer() {
   const values = revenueHistory.value.map((month) => month.revenue)
 
-  if (values.length < 2) return 'I need at least 2 completed months to tell if income is going up or down.'
+  if (values.length < 2) return 'I need at least 2 finished months to tell if income is going up or down.'
 
   const size = values.length >= MIN_GOOD ? 3 : 1
   const recent = mean(values.slice(-size))
@@ -341,40 +404,164 @@ function trendAnswer() {
     : `Income is going ${change > 0 ? 'up' : 'down'} by about ${Math.abs(change).toFixed(1)}% (${window}).`
 }
 
+// Built-in answers. Used as a backup for the quick questions if the AI cannot be reached.
 function answerFor(id: string) {
   const months = revenueHistory.value
 
-  if (id === 'next') {
+  if (id === 'next' || id === 'next3') {
     if (!forecast.value) {
-      return `I only have ${months.length} completed month(s) of delivered orders. I need ${MIN_ROUGH} for a first rough guess and ${MIN_GOOD} for a trend-based one.`
+      return 'There is no finished month with delivered orders yet, so I have nothing to base a prediction on. The first rough one appears after this month ends.'
+    }
+
+    const caution =
+      forecastLevel.value === 'rough'
+        ? ` This is a rough guess from only ${months.length} month(s) of data, so treat it as a guide and expect it to improve as months are added.`
+        : ` This follows the trend of your last ${Math.min(months.length, 12)} months.`
+
+    if (id === 'next3') {
+      const lines = forecastMonths.value
+        .map((point) => `${point.label}: about ${formatCurrency(point.value)} (${formatCurrency(point.low)} to ${formatCurrency(point.high)})`)
+        .join('; ')
+      return `${lines}.${caution}`
     }
 
     const { value, low, high } = forecast.value
-    const caution =
-      forecastLevel.value === 'rough'
-        ? ` This is a rough guess from only ${months.length} months, so don't rely on it yet.`
-        : ` This follows the trend of your last ${Math.min(months.length, 12)} months.`
-
     return `For ${nextMonthLabel.value} I expect about ${formatCurrency(value)}, most likely between ${formatCurrency(low)} and ${formatCurrency(high)}.${caution}`
   }
 
   if (id === 'trend') return trendAnswer()
 
   if (id === 'best') {
-    if (!months.length) return 'No completed month with delivered orders yet.'
+    if (!months.length) return 'No finished month with delivered orders yet.'
     const best = months.reduce((top, month) => (month.revenue > top.revenue ? month : top))
     return `${best.label} earned the most so far: ${formatCurrency(best.revenue)}.`
   }
 
-  return `I add up the money from delivered orders for each finished month (the current month is left out because it isn't complete). With ${MIN_ROUGH}+ months I average the latest ones. With ${MIN_GOOD}+ months I also follow the trend line. Add more months and the guess gets better. Seasons like Christmas need about a year of data.`
+  return `I add up the money from delivered orders for each finished month (the current month is left out because it isn't complete). With 1 to ${MIN_GOOD - 1} months I use the recent average and give a wide range. With ${MIN_GOOD}+ months I also follow the trend line. Add more months and the guess gets better. Seasons like Christmas need about a year of data.`
 }
 
-async function ask(question: { id: string; label: string }) {
-  chatMessages.value.push({ role: 'user', text: question.label })
-  chatMessages.value.push({ role: 'bot', text: answerFor(question.id) })
+/* ---------- chat (Groq, through a Supabase Edge Function) ---------- */
 
+const round = (value: number) => Math.round(value * 100) / 100
+
+// The numbers the assistant is allowed to talk about. The forecast itself is still
+// calculated above, so the AI explains it and never makes up its own prediction.
+function buildChatContext() {
+  const now = new Date()
+
+  return {
+    today: now.toISOString().slice(0, 10),
+    currency: 'PHP',
+    forecastNextMonths: forecastMonths.value.map((point) => ({
+      month: point.label,
+      predictedIncome: round(point.value),
+      likelyLow: round(point.low),
+      likelyHigh: round(point.high),
+    })),
+    forecastQuality: forecastLevel.value,
+    finishedMonthsOfData: monthsOfData.value,
+    monthsNeededForTrendBasedForecast: MIN_GOOD,
+    currentMonth: {
+      month: monthLabel(now),
+      deliveredIncomeSoFar: round(monthToDate.value),
+      dayOfMonth: now.getDate(),
+      daysInMonth: new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate(),
+      finished: false,
+    },
+    incomeByFinishedMonth: revenueHistory.value
+      .slice(-24)
+      .map((month) => ({ month: month.label, income: round(month.revenue) })),
+    ordersAndNewCustomersByMonth: monthly.value.map((point) => ({
+      month: point.month,
+      orders: point.orders,
+      newCustomers: point.customers,
+    })),
+    topCategoriesByUnitsSold: categoryData.value,
+    currentMonthSummary: summary.value.map((item) => ({ label: item.label, value: item.value })),
+  }
+}
+
+async function readFunctionError(error: unknown) {
+  const response = (error as { context?: Response })?.context
+
+  if (response && typeof response.json === 'function') {
+    try {
+      const body = await response.json()
+      if (body?.error) return String(body.error)
+    } catch {
+      // fall through to the generic message
+    }
+  }
+
+  return (error as { message?: string })?.message || 'Could not reach the assistant.'
+}
+
+async function scrollChatToEnd() {
   await nextTick()
   if (chatBox.value) chatBox.value.scrollTop = chatBox.value.scrollHeight
+}
+
+async function sendToAssistant(text: string, fallbackId?: string) {
+  if (chatLoading.value) return
+
+  chatMessages.value.push({ role: 'user', text })
+  chatLoading.value = true
+  await scrollChatToEnd()
+
+  // Past messages, newest last. The greeting and failed answers are left out.
+  const history = chatMessages.value
+    .slice(1)
+    .filter((message) => !message.error)
+    .slice(-MAX_HISTORY)
+    .map((message) => ({
+      role: message.role === 'user' ? 'user' : 'assistant',
+      content: message.text,
+    }))
+
+  try {
+    const { data, error } = await supabase.functions.invoke(CHAT_FUNCTION, {
+      body: { messages: history, context: buildChatContext() },
+    })
+
+    if (error) throw error
+
+    const reply = typeof data?.reply === 'string' ? data.reply.trim() : ''
+    if (!reply) throw new Error('The assistant sent an empty answer.')
+
+    chatMessages.value.push({ role: 'bot', text: reply })
+  } catch (error: unknown) {
+    console.error('Assistant failed:', error)
+    const reason = await readFunctionError(error)
+
+    if (fallbackId) {
+      chatMessages.value.push({
+        role: 'bot',
+        text: `The AI assistant is not reachable right now (${reason}) Here is the built-in answer instead: ${answerFor(fallbackId)}`,
+        error: true,
+      })
+    } else {
+      chatMessages.value.push({
+        role: 'bot',
+        text: `Sorry, I could not answer that. ${reason}`,
+        error: true,
+      })
+    }
+  } finally {
+    chatLoading.value = false
+    await scrollChatToEnd()
+  }
+}
+
+function ask(question: { id: string; label: string }) {
+  return sendToAssistant(question.label, question.id)
+}
+
+function submitChat() {
+  const text = chatInput.value.trim()
+  if (!text || chatLoading.value) return
+
+  chatInput.value = ''
+  return sendToAssistant(text)
 }
 
 /* ---------- data ---------- */
@@ -499,6 +686,8 @@ async function loadAnalytics() {
       }
     }
 
+    monthToDate.value = revenueNow
+
     const growth =
       revenuePrevious > 0
         ? `${(((revenueNow - revenuePrevious) / revenuePrevious) * 100).toFixed(2)}%`
@@ -548,20 +737,36 @@ onMounted(loadAnalytics)
 .forecast-main,.forecast-progress { padding:20px; border-radius:17px; }
 .forecast-main { background:#fff1f2; }
 .forecast-progress { background:#f6f8fa; }
-.forecast-main span,.forecast-progress span { display:block; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.forecast-main > span,.forecast-progress > span { display:block; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
 .forecast-main strong { display:block; margin-top:8px; color:#d1283a; font-size:32px; }
 .forecast-progress strong { display:block; margin-top:8px; color:#071d3d; font-size:22px; }
 .forecast-main small,.forecast-progress small { display:block; margin-top:8px; color:#60708a; font-size:13px; }
+.forecast-list { display:flex; flex-wrap:wrap; gap:10px; margin:16px 0 0; padding:14px 0 0; border-top:1px solid #f4c3c9; list-style:none; }
+.forecast-list li { display:flex; flex-direction:column; gap:2px; min-width:120px; padding:8px 12px; border-radius:11px; background:#fff; }
+.forecast-list li span { color:#62738d; font-size:12px; font-weight:600; }
+.forecast-list li b { color:#071d3d; font-size:16px; }
 .progress-track { height:10px; margin-top:12px; overflow:hidden; border-radius:10px; background:#dfe6ee; }
 .progress-track i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#b3202f,#e5505e); transition:width .3s ease; }
 .chat { margin-top:26px; padding-top:22px; border-top:1px solid #e8ecf1; }
 .chat-title { margin:0 0 12px; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
-.chat-messages { display:flex; flex-direction:column; gap:10px; max-height:260px; overflow-y:auto; padding:4px 2px; }
-.chat-bubble { max-width:82%; padding:11px 15px; border-radius:14px; font-size:15px; line-height:1.5; }
+.chat-messages { display:flex; flex-direction:column; gap:10px; max-height:320px; overflow-y:auto; padding:4px 2px; scrollbar-width:none; -ms-overflow-style:none; }
+.chat-messages::-webkit-scrollbar { display:none; }
+.chat-bubble { max-width:82%; padding:11px 15px; border-radius:14px; font-size:15px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
 .chat-bubble.bot { align-self:flex-start; border:1px solid #dfe5ec; background:#fff; color:#0a1830; }
+.chat-bubble.bot.failed { border-color:#f4c3c9; background:#fff5f6; }
+.chat-bubble.bot.typing { color:#62738d; font-style:italic; }
 .chat-bubble.user { align-self:flex-end; background:#d42e40; color:#fff; }
 .chat-chips { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
 .chat-chips button { height:40px; padding:0 16px; border:1px solid #d0d9e4; border-radius:999px; background:#fff; color:#0a1830; font:inherit; font-size:14px; font-weight:600; cursor:pointer; }
-.chat-chips button:hover { border-color:#d42e40; background:#fff5f6; color:#d42e40; }
+.chat-chips button:hover:not(:disabled) { border-color:#d42e40; background:#fff5f6; color:#d42e40; }
+.chat-chips button:disabled { opacity:.6; cursor:not-allowed; }
+.chat-input-row { display:flex; gap:10px; margin-top:16px; }
+.chat-input-row input { flex:1; min-width:0; height:46px; padding:0 16px; border:1px solid #d0d9e4; border-radius:11px; outline:none; background:#fff; color:#0a1830; font:inherit; font-size:15px; }
+.chat-input-row input::placeholder { color:#8a96a8; }
+.chat-input-row input:focus { border-color:#d42e40; }
+.chat-input-row input:disabled { background:#f6f8fa; }
+.chat-input-row button { display:flex; align-items:center; gap:8px; height:46px; padding:0 18px; border:0; border-radius:11px; background:#d42e40; color:#fff; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.chat-input-row button:hover:not(:disabled) { background:#bd2636; }
+.chat-input-row button:disabled { opacity:.6; cursor:not-allowed; }
 @media(max-width:860px){ .forecast-grid { grid-template-columns:1fr; } .chat-bubble { max-width:100%; } .forecast-head { flex-direction:column; } }
 </style>

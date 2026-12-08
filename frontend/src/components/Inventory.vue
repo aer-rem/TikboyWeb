@@ -60,7 +60,7 @@
                   </span>
 
                   <span>
-                    <strong>{{ group.name }}</strong>
+                    <strong>{{ group.hasVariants ? group.name : group.items[0].name }}</strong>
                     <small v-if="group.hasVariants">{{ group.items.length }} variants</small>
                     <span v-if="group.missingPhoto" class="no-photo-pill">
                       {{ group.hasVariants ? `${group.missingPhoto} of ${group.items.length} missing a photo` : 'No photo' }}
@@ -96,8 +96,6 @@
                 <td>
                   <div class="variant-name">
                     <span class="variant-label">{{ item.name }}</span>
-                    <span v-if="item.category" class="variant-pill category-pill">{{ item.category }}</span>
-                    <span v-if="item.size" class="variant-pill size-pill">{{ item.size }}</span>
                     <span v-if="!item.image" class="no-photo-pill">
                       No photo
                     </span>
@@ -595,7 +593,7 @@ type SupabaseProduct = {
 }
 
 const emit = defineEmits<{ notice: [message: string]; changed: [] }>()
-const LOW_STOCK_THRESHOLD = 30
+const lowStockLevel = ref(30)
 const IMAGE_BUCKET = 'product-images'
 const NEW_CATEGORY = '+ Add new category'
 const NEW_SIZE = '+ Add new size'
@@ -673,13 +671,13 @@ const groupedInventory = computed(() => {
     missingPhoto: items.filter((item) => !item.image).length,
     totalStock: items.reduce((sum, item) => sum + item.stock, 0),
     totalSold: items.reduce((sum, item) => sum + item.sold, 0),
-    hasLowStock: items.some((item) => item.stock < LOW_STOCK_THRESHOLD),
+    hasLowStock: items.some((item) => item.stock < lowStockLevel.value),
   }))
 })
 
 const stats = computed(() => {
   const totalProducts = inventory.value.length
-  const lowStock = inventory.value.filter((item) => item.stock > 0 && item.stock < LOW_STOCK_THRESHOLD).length
+  const lowStock = inventory.value.filter((item) => item.stock > 0 && item.stock < lowStockLevel.value).length
   const outOfStock = inventory.value.filter((item) => item.stock <= 0).length
   const totalValue = inventory.value.reduce((sum, item) => sum + item.price * item.stock, 0)
 
@@ -877,11 +875,11 @@ const panelNote = computed(() => {
 
 // 0 or less = No Stock, below the low-stock level = Low Stock, otherwise In Stock
 function stockClass(stock: number) {
-  return stock <= 0 ? 'no-stock' : stock < LOW_STOCK_THRESHOLD ? 'low' : 'in-stock'
+  return stock <= 0 ? 'no-stock' : stock < lowStockLevel.value ? 'low' : 'in-stock'
 }
 
 function stockLabel(stock: number) {
-  return stock <= 0 ? 'No Stock' : stock < LOW_STOCK_THRESHOLD ? 'Low Stock' : 'In Stock'
+  return stock <= 0 ? 'No Stock' : stock < lowStockLevel.value ? 'Low Stock' : 'In Stock'
 }
 
 function normalizeText(value: string | null | undefined) {
@@ -975,9 +973,15 @@ function onCategoryChange() {
   newSizeText.value = ''
 }
 
+// The full name saved in the database and shown in the app, e.g. "Tikboy Longganisa: Regular - Big"
+function buildName(base: string, category: string, size: string) {
+  const variant = [category, size].map((part) => part.trim()).filter(Boolean).join(' - ')
+  return variant ? `${base}: ${variant}` : base
+}
+
 function formatProductLabel(name: string, category: string, size: string) {
-  const variant = [category, size].filter(Boolean).join(' – ')
-  return variant ? `${name} (${variant})` : name
+  const variant = [category, size].map((part) => part.trim()).filter(Boolean).join(' - ')
+  return !variant || name.endsWith(`: ${variant}`) ? name : buildName(name, category, size)
 }
 
 function mapProduct(row: SupabaseProduct): ProductRow {
@@ -997,9 +1001,10 @@ function mapProduct(row: SupabaseProduct): ProductRow {
 }
 
 // Same label the storefront saves in orders.items, e.g. "Tikboy Longganisa [Regular, Big]"
+// (older orders use the product's base name; newer ones use the full name with category and size)
 function orderLabel(item: ProductRow) {
   const variant = [item.category, item.size].map((part) => part.trim()).filter(Boolean).join(', ')
-  return normalizeText(variant ? `${item.name} [${variant}]` : item.name)
+  return normalizeText(variant ? `${item.product_type} [${variant}]` : item.product_type)
 }
 
 type SoldLine = { key: string; base: string; productId: string; quantity: number }
@@ -1048,11 +1053,17 @@ async function readSoldLines() {
 
 // Finds the product an order line belongs to: exact label, then product id, then the name alone
 function matchProduct(line: SoldLine, products: ProductRow[]) {
-  const exact = products.find((product) => orderLabel(product) === line.key)
+  const exact = products.find(
+    (product) => orderLabel(product) === line.key || normalizeText(product.name) === line.key,
+  )
   if (exact) return exact
 
   const byId = line.productId && products.find((product) => product.id === line.productId)
   if (byId) return byId
+
+  // "Tikboy Longganisa: Regular - Big [Regular, Big]" -> the full name without the bracket part
+  const byFullName = products.find((product) => normalizeText(product.name) === line.base)
+  if (byFullName) return byFullName
 
   const sameName = products.filter(
     (product) => normalizeText(product.name) === line.base || normalizeText(product.product_type) === line.base,
@@ -1064,8 +1075,21 @@ function matchProduct(line: SoldLine, products: ProductRow[]) {
   return noVariant || null
 }
 
-async function loadInventory() {
-  loading.value = true
+// The low-stock level is set on the Settings page (falls back to 30)
+async function loadLowStockLevel() {
+  try {
+    const { data } = await supabase.from('store_settings').select('low_stock_level').eq('id', 1).maybeSingle()
+    const level = Number((data as { low_stock_level?: number } | null)?.low_stock_level)
+    if (Number.isFinite(level) && level > 0) lowStockLevel.value = Math.floor(level)
+  } catch {
+    // keep the default
+  }
+}
+
+// quiet = refresh in the background (no loading bar), used when stock or orders change live
+async function loadInventory(quiet = false) {
+  if (!quiet) loading.value = true
+  await loadLowStockLevel()
 
   try {
     const { data, error } = await supabase
@@ -1094,7 +1118,7 @@ async function loadInventory() {
   } catch (error: unknown) {
     emit('notice', error instanceof Error ? error.message : 'Could not load inventory.')
   } finally {
-    loading.value = false
+    if (!quiet) loading.value = false
   }
 }
 
@@ -1131,16 +1155,17 @@ async function restockRow(row: ProductRow, qty: number) {
 
 async function createVariant(qty: number) {
   const group = targetGroup.value
-  const name = group ? group.items[0].name : productName.value
+  const base = group ? group.name : productName.value
   const category = selectedCategory.value
   const size = selectedSize.value
+  const name = buildName(base, category, size)
   const price = Number(newPrice.value)
 
   const { data, error } = await supabase
     .from('products')
     .insert({
       name,
-      product_type: group ? group.name : name,
+      product_type: base,
       category: category || null,
       size: size || null,
       description: newDescription.value.trim() || group?.items[0].description || '',
@@ -1178,7 +1203,7 @@ async function createVariant(qty: number) {
     }
   }
 
-  return `Added ${formatProductLabel(name, category, size)} at ₱${price.toFixed(2)} with stock ${qty}.${photoNote}`
+  return `Added ${name} at ₱${price.toFixed(2)} with stock ${qty}.${photoNote}`
 }
 
 async function saveStock() {
@@ -1263,7 +1288,7 @@ async function confirmRemoveCategory() {
 
   // Without the category two rows could end up identical, so stop if that would happen
   const variantKey = (item: ProductRow, category: string) =>
-    `${normalizeText(item.name)}|${normalizeText(category)}|${normalizeText(item.size)}`
+    `${normalizeText(item.product_type)}|${normalizeText(category)}|${normalizeText(item.size)}`
 
   const taken = new Set(
     inventory.value.filter((item) => !rows.includes(item)).map((item) => variantKey(item, item.category)),
@@ -1275,7 +1300,7 @@ async function confirmRemoveCategory() {
     if (taken.has(key)) {
       emit(
         'notice',
-        `Can't remove "${categoryToRemove.value}": ${formatProductLabel(item.name, '', item.size)} already exists without a category. Edit those products first.`,
+        `Can't remove "${categoryToRemove.value}": ${buildName(item.product_type, '', item.size)} already exists without a category. Edit those products first.`,
       )
       return
     }
@@ -1288,16 +1313,19 @@ async function confirmRemoveCategory() {
   try {
     const ids = rows.map((item) => item.id)
 
-    const { data, error } = await supabase
-      .from('products')
-      .update({ category: null })
-      .in('id', ids)
-      .select('id')
+    // Each product also gets its new full name (without the category)
+    for (const item of rows) {
+      const { data, error } = await supabase
+        .from('products')
+        .update({ category: null, name: buildName(item.product_type, '', item.size), product_type: item.product_type })
+        .eq('id', item.id)
+        .select('id')
 
-    if (error) throw error
+      if (error) throw error
 
-    if (!data || data.length !== ids.length) {
-      throw new Error('Could not remove the category from all products. Check the update permission (policy) on the products table.')
+      if (!data || !data.length) {
+        throw new Error('Could not remove the category from all products. Check the update permission (policy) on the products table.')
+      }
     }
 
     const removedName = categoryToRemove.value
@@ -1502,6 +1530,8 @@ async function saveEdit() {
     const { data: saved, error } = await supabase
       .from('products')
       .update({
+        name: buildName(item.product_type, editForm.value.category, editForm.value.size),
+        product_type: item.product_type,
         category: editForm.value.category.trim() || null,
         size: editForm.value.size.trim() || null,
         description: editForm.value.description,
@@ -1519,7 +1549,7 @@ async function saveEdit() {
 
     await loadInventory()
     closeEdit()
-    emit('notice', `Updated ${item.name}.`)
+    emit('notice', `Updated ${buildName(item.product_type, editForm.value.category, editForm.value.size)}.`)
   } catch (error: unknown) {
     emit('notice', (error as { message?: string })?.message ?? 'Something went wrong while saving.')
   } finally {
@@ -1527,12 +1557,31 @@ async function saveEdit() {
   }
 }
 
+// Stock and Sold update by themselves when a customer orders or an order is cancelled
+let liveChannel: ReturnType<typeof supabase.channel> | null = null
+let reloadTimer: ReturnType<typeof setTimeout> | undefined
+
+function scheduleReload() {
+  clearTimeout(reloadTimer)
+  reloadTimer = setTimeout(() => loadInventory(true), 500)
+}
+
 onMounted(() => {
   loadInventory()
   window.addEventListener('keydown', onKeydown)
+
+  liveChannel = supabase
+    .channel('inventory-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, scheduleReload)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, scheduleReload)
+    .subscribe()
 })
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  clearTimeout(reloadTimer)
+  if (liveChannel) supabase.removeChannel(liveChannel)
+})
 </script>
 
 <style scoped>

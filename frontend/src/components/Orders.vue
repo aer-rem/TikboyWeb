@@ -219,17 +219,21 @@
                   <p class="step-text">Choose a driver for this delivery.</p>
 
                   <div class="rider-list">
-                    <div v-for="rider in riderCards" :key="rider.id" :class="['rider-card', { busy: rider.active > 0 }]">
+                    <div v-for="rider in riderCards" :key="rider.id" :class="['rider-card', { busy: rider.full }]">
                       <div>
                         <strong>{{ rider.name }}</strong>
-                        <small :class="rider.active > 0 ? 'busy-text' : 'free-text'">
-                          {{ rider.active > 0 ? `Busy · ${rider.active} active ${rider.active === 1 ? 'delivery' : 'deliveries'}` : 'Available' }}
+                        <small :class="rider.full ? 'busy-text' : 'free-text'">
+                          {{ rider.full
+                            ? `Full · ${rider.active} of ${riderLimit} deliveries`
+                            : rider.active > 0
+                              ? `Available · ${rider.active} of ${riderLimit} deliveries`
+                              : 'Available' }}
                         </small>
                       </div>
                       <button
                         type="button"
                         class="step-btn assign"
-                        :disabled="rider.active > 0 || assigning"
+                        :disabled="rider.full || assigning"
                         @click="assignRider(rider)"
                       >
                         {{ assigning ? 'Assigning...' : 'Assign' }}
@@ -239,18 +243,17 @@
                     <p v-if="!riders.length" class="details-none">
                       No riders found. Riders are users whose role is "rider".
                     </p>
-                    <p v-else-if="!riderCards.some((rider) => rider.active === 0)" class="details-none">
-                      All riders are busy right now. You can assign once one finishes a delivery.
+                    <p v-else-if="!riderCards.some((rider) => !rider.full)" class="details-none">
+                      Every rider has reached the limit of {{ riderLimit }} deliveries. You can assign once one finishes a delivery, or raise the limit in Settings.
                     </p>
                   </div>
                 </template>
 
-                <template v-else-if="detailOrder.stage === 'out_for_delivery'">
-                  <p class="step-text">{{ detailOrder.riderName }} is delivering this order.</p>
-                  <button class="step-btn accept wide" type="button" @click="markDelivered(detailOrder)">
-                    Mark as delivered
-                  </button>
-                </template>
+                  <template v-else-if="detailOrder.stage === 'out_for_delivery'">
+                    <p class="step-text">
+                      {{ detailOrder.riderName }} is delivering this order. The rider will mark it as delivered in their app.
+                    </p>
+                  </template>
 
                 <template v-else-if="detailOrder.stage === 'delivered'">
                   <p class="step-text">This order was delivered. Nothing more to do.</p>
@@ -286,7 +289,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 
 type OrderRow = {
@@ -322,6 +325,9 @@ type Order = {
   items: OrderItem[]
   total: string
   status: string
+  // The status exactly as it is saved in the database (any capital letters, or empty).
+  // Updates match on this, so they still work if the saved text is "Pending" and not "pending".
+  rawStatus: string | null
   stage: string
   initial: string
 }
@@ -338,7 +344,10 @@ const showDelete = ref(false)
 const deleting = ref(false)
 const deleteTarget = ref<Order | null>(null)
 const showDetails = ref(false)
-const detailOrder = ref<Order | null>(null)
+const detailId = ref('')
+
+// Always the newest copy of the order, so the panel changes as soon as the step changes
+const detailOrder = computed(() => orders.value.find((order) => order.id === detailId.value) ?? null)
 
 const statusOptions = [
   { value: 'all', label: 'All' },
@@ -463,7 +472,7 @@ async function confirmDelete() {
       .from('orders')
       .delete()
       .eq('id', order.id)
-      .eq('status', 'delivered')
+      .ilike('status', 'delivered')
       .select('id')
 
     if (error) throw error
@@ -533,7 +542,7 @@ function normalizeItems(raw: unknown, orderId: string): OrderItem[] {
 function mapOrder(row: OrderRow): Order {
   const orderNumber = row.id.slice(0, 8).toUpperCase()
   const date = row.date_created ? new Date(row.date_created).toLocaleDateString() : ''
-  const status = (row.status || 'pending').toLowerCase()
+  const status = (row.status || 'pending').trim().toLowerCase()
   const items = normalizeItems(row.items, row.id)
   const customerName = 'Customer'
   const initial = customerName.charAt(0).toUpperCase()
@@ -555,6 +564,7 @@ function mapOrder(row: OrderRow): Order {
     items,
     total: formatCurrency(row.total),
     status,
+    rawStatus: row.status,
     stage: stageOf(status),
     initial,
   }
@@ -701,7 +711,7 @@ async function markDelivered(order: Order) {
       .from('orders')
       .update({ status: 'delivered' })
       .eq('id', order.id)
-      .neq('status', 'delivered')
+      .or('status.is.null,status.neq.delivered')
       .select('id')
 
     if (error) throw error
@@ -709,6 +719,7 @@ async function markDelivered(order: Order) {
     const target = orders.value.find((o) => o.id === order.id)
     if (target) {
       target.status = 'delivered'
+      target.rawStatus = 'delivered'
       target.stage = 'delivered'
     }
 
@@ -754,22 +765,38 @@ const busyId = ref('')
 const assigning = ref(false)
 const riders = ref<{ id: string; name: string }[]>([])
 
-// Moves an order to the next step, only if nobody changed it in the meantime
+// How many deliveries a rider can carry at once (set on the Settings page, 10 if not set)
+const riderLimit = ref(10)
+
+async function loadRiderLimit() {
+  try {
+    const { data } = await supabase.from('store_settings').select('rider_max_deliveries').eq('id', 1).maybeSingle()
+    const limit = Number((data as { rider_max_deliveries?: number } | null)?.rider_max_deliveries)
+    if (Number.isFinite(limit) && limit > 0) riderLimit.value = Math.floor(limit)
+  } catch {
+    // keep the default
+  }
+}
+
+// Moves an order to the next step, only if nobody changed it in the meantime.
+// It matches the status exactly as saved in the database (rawStatus), so it also works
+// when the saved text has capital letters or is empty.
 async function advance(order: Order, fields: Record<string, unknown>, stage: string, message: string) {
   busyId.value = order.id
 
   try {
-    const { data, error } = await supabase
-      .from('orders')
-      .update(fields)
-      .eq('id', order.id)
-      .eq('status', order.status)
-      .select('id')
+    let query = supabase.from('orders').update(fields).eq('id', order.id)
+    query = order.rawStatus === null ? query.is('status', null) : query.eq('status', order.rawStatus)
+
+    const { data, error } = await query.select('id')
 
     if (error) throw error
 
     if (!data || data.length === 0) {
-      emit('notice', `Order ${order.orderNumber} was changed by someone else. The list was refreshed.`)
+      emit(
+        'notice',
+        `Order ${order.orderNumber} could not be updated. Either someone else changed it, or the database did not allow the change (your account needs a staff role). The list was refreshed.`,
+      )
       await loadOrders(true)
       return false
     }
@@ -777,6 +804,7 @@ async function advance(order: Order, fields: Record<string, unknown>, stage: str
     const target = orders.value.find((o) => o.id === order.id)
     if (target) {
       target.status = String(fields.status)
+      target.rawStatus = String(fields.status)
       target.stage = stage
       if (fields.rider_id) target.riderId = String(fields.rider_id)
     }
@@ -813,11 +841,21 @@ async function finishPreparing(order: Order) {
   }
 }
 
+// As soon as the open order is ready, show the riders
+watch(
+  () => (showDetails.value ? detailOrder.value?.stage : ''),
+  (stage) => {
+    if (stage === 'ready') loadRiders()
+  },
+)
+
 function closePanel() {
   if (!assigning.value) showDetails.value = false
 }
 
 async function loadRiders() {
+  await loadRiderLimit()
+
   try {
     const { data, error } = await supabase.from('profiles').select('id, full_name, role').ilike('role', 'rider')
     if (error) throw error
@@ -831,13 +869,13 @@ async function loadRiders() {
   }
 }
 
-// A rider is free when none of their orders is currently out for delivery
+// A rider can take more orders until they reach the limit of deliveries out at the same time
 const riderCards = computed(() =>
   riders.value
-    .map((rider) => ({
-      ...rider,
-      active: orders.value.filter((o) => o.riderId === rider.id && o.stage === 'out_for_delivery').length,
-    }))
+    .map((rider) => {
+      const active = orders.value.filter((o) => o.riderId === rider.id && o.stage === 'out_for_delivery').length
+      return { ...rider, active, full: active >= riderLimit.value }
+    })
     .sort((a, b) => a.active - b.active || a.name.localeCompare(b.name)),
 )
 
@@ -864,7 +902,7 @@ async function assignRider(rider: { id: string; name: string }) {
 }
 
 function openOrder(order: Order) {
-  detailOrder.value = order
+  detailId.value = order.id
   showDetails.value = true
   if (order.stage === 'ready') loadRiders()
 }

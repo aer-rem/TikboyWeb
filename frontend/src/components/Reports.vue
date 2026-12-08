@@ -3,11 +3,11 @@
     <article class="report-controls">
       <div class="tabs"><button v-for="tab in tabs" :key="tab.label" type="button" :class="{ active: activeTab === tab.label }" @click="activeTab = tab.label"><v-icon :icon="tab.icon" /> {{ tab.label }}</button></div>
       <div class="export-row">
-        <v-menu v-model="showPeriod" location="bottom start" offset="8">
+        <v-menu v-model="showPeriod" location="bottom start" offset="8" :close-on-content-click="false">
           <template #activator="{ props: menuProps }">
             <button v-bind="menuProps" type="button" class="period-button" aria-label="Report period">
               <v-icon icon="mdi-calendar-blank-outline" />
-              {{ period }}
+              {{ periodLabel }}
               <v-icon :icon="showPeriod ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
             </button>
           </template>
@@ -23,6 +23,33 @@
             >
               {{ option }}
               <v-icon v-if="period === option" icon="mdi-check" size="18" />
+            </button>
+
+            <p class="filter-label custom-label">Pick a month</p>
+            <button type="button" class="period-field month-trigger" aria-label="Month" @click="showMonths = !showMonths">
+              <span>{{ period === 'Month' ? periodLabel : 'Choose a month' }}</span>
+              <v-icon :icon="showMonths ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
+            </button>
+            <div v-if="showMonths" class="month-list">
+              <button
+                v-for="month in monthOptions"
+                :key="month.value"
+                type="button"
+                :class="['month-item', { active: period === 'Month' && pickedMonth === month.value }]"
+                @click="pickMonth(month.value)"
+              >
+                {{ month.title }}
+              </button>
+            </div>
+
+            <p class="filter-label custom-label">Custom range</p>
+            <div class="period-dates">
+              <label>From<input v-model="draftFrom" class="period-field" type="date" /></label>
+              <label>To<input v-model="draftTo" class="period-field" type="date" /></label>
+            </div>
+            <p class="period-help">Up to 3 years. Months in the range are shown one by one.</p>
+            <button type="button" :class="['apply-btn', { active: period === 'Range' }]" @click="applyRange">
+              Show this range
             </button>
           </div>
         </v-menu>
@@ -75,7 +102,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 
 type Raw = Record<string, unknown>
@@ -88,11 +115,53 @@ const emit = defineEmits<{ notice: [message: string] }>()
 const activeTab = ref('Sales Report')
 const period = ref('This Year')
 const showPeriod = ref(false)
-const periodOptions = ['This Month', 'Last 3 Months', 'This Year']
+const showMonths = ref(false)
+const periodOptions = ['This Year', 'This Month', 'Last Month', 'Last 3 Months', 'Last Year']
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+// A month picked from the list ("2026-03"), or a custom range (first and last day, "2026-03-05")
+const pickedMonth = ref('')
+const appliedFrom = ref('')
+const appliedTo = ref('')
+const draftFrom = ref('')
+const draftTo = ref('')
+const MAX_RANGE_MONTHS = 36
 function choosePeriod(option: string) {
   period.value = option
+  pickedMonth.value = ''
+  appliedFrom.value = ''
+  appliedTo.value = ''
+  draftFrom.value = ''
+  draftTo.value = ''
   showPeriod.value = false
 }
+function pickMonth(value: string) {
+  showMonths.value = false
+  period.value = 'Month'
+  pickedMonth.value = value
+  appliedFrom.value = ''
+  appliedTo.value = ''
+  draftFrom.value = ''
+  draftTo.value = ''
+  showPeriod.value = false
+}
+function applyRange() {
+  const from = draftFrom.value
+  const to = draftTo.value
+  if (!from || !to) { emit('notice', 'Pick both a From and a To date.'); return }
+  if (from > to) { emit('notice', 'The From date must be on or before the To date.'); return }
+  const months = (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) + 1
+  if (months > MAX_RANGE_MONTHS) { emit('notice', 'Choose a range of up to 3 years.'); return }
+  period.value = 'Range'
+  pickedMonth.value = ''
+  appliedFrom.value = from
+  appliedTo.value = to
+  showPeriod.value = false
+}
+// Opening the menu shows the range that is currently applied
+watch(showPeriod, (open) => {
+  if (open) { draftFrom.value = appliedFrom.value; draftTo.value = appliedTo.value }
+  else showMonths.value = false
+})
 const tabs = [
   { label: 'Sales Report', icon: 'mdi-currency-usd' },
   { label: 'Product Report', icon: 'mdi-cube-outline' },
@@ -116,6 +185,29 @@ const profiles = ref<Profile[]>([])
 const customerError = ref('')
 const products = ref<Product[]>([])
 const today = ref(dateKey(new Date().toISOString()))
+// Months to pick from: from the first order (at least the last 24 months) up to this month
+const monthOptions = computed(() => {
+  const nowYear = Number(today.value.slice(0, 4))
+  const nowMonth = Number(today.value.slice(5, 7)) - 1
+  const dates = orders.value.map(o => o.date).filter(Boolean).sort()
+  const first = dates[0] || today.value
+  const sinceFirst = (nowYear - Number(first.slice(0, 4))) * 12 + nowMonth - (Number(first.slice(5, 7)) - 1) + 1
+  const count = Math.min(120, Math.max(24, sinceFirst))
+  return Array.from({ length: count }, (_, i) => {
+    const date = new Date(Date.UTC(nowYear, nowMonth - i, 1))
+    return { title: `${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCFullYear()}`, value: `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}` }
+  })
+})
+const periodLabel = computed(() => {
+  if (period.value === 'Range') return 'Custom range'
+  if (period.value === 'Month') return monthOptions.value.find(m => m.value === pickedMonth.value)?.title || 'Pick a month'
+  return period.value
+})
+function addDays(key: string, days: number) {
+  const date = new Date(key + 'T00:00:00Z')
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
 
 function num(value: unknown): number | null {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null
@@ -141,10 +233,31 @@ function change(current: number, previous: number): number | null { return previ
 function growthText(value: number | null) { return value === null ? 'N/A' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%` }
 function completed(order: Order) { return order.status === 'shipped' || order.status === 'delivered' }
 const range = computed(() => {
-  const year = Number(today.value.slice(0, 4))
+  const thisYear = Number(today.value.slice(0, 4))
   const month = Number(today.value.slice(5, 7)) - 1
-  const length = period.value === 'This Year' ? 12 : period.value === 'Last 3 Months' ? 3 : 1
-  const start = period.value === 'This Year' ? 0 : month - length + 1
+
+  // A custom range can start and end on any day, even in different years
+  if (period.value === 'Range' && appliedFrom.value && appliedTo.value) {
+    const [fromYear, fromMonth] = appliedFrom.value.split('-').map(Number)
+    const [toYear, toMonth] = appliedTo.value.split('-').map(Number)
+    const to = addDays(appliedTo.value, 1)
+    const days = Math.round((Date.parse(to) - Date.parse(appliedFrom.value)) / 86400000)
+    return { year: fromYear, start: fromMonth - 1, length: (toYear - fromYear) * 12 + toMonth - fromMonth + 1, from: appliedFrom.value, to, previous: addDays(appliedFrom.value, -days) }
+  }
+
+  let year = thisYear
+  let start = 0
+  let length = 12
+  if (period.value === 'This Month') { start = month; length = 1 }
+  else if (period.value === 'Last Month') { start = month - 1; length = 1 }
+  else if (period.value === 'Last 3 Months') { start = month - 2; length = 3 }
+  else if (period.value === 'Last Year') year = thisYear - 1
+  else if (period.value === 'Month' && pickedMonth.value) {
+    const [pickedYear, pickedNumber] = pickedMonth.value.split('-').map(Number)
+    year = pickedYear
+    start = pickedNumber - 1
+    length = 1
+  }
   return { year, start, length, from: monthKey(year, start), to: monthKey(year, start + length), previous: monthKey(year, start - length) }
 })
 const rangeLabel = computed(() => {
@@ -401,11 +514,20 @@ onMounted(loadReports)
 .export-row .pdf { border: 0; background: #dc3042; color: white; }
 /* Period dropdown, same style as the Orders filter dropdown */
 .period-button { color: #0a1830; }
-.filter-menu { min-width: 230px; padding: 14px; border: 1px solid #dfe5ec; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(11,32,62,.12); }
+.filter-menu { width: 300px; max-width: calc(100vw - 32px); padding: 14px; border: 1px solid #dfe5ec; border-radius: 14px; background: #fff; box-shadow: 0 8px 24px rgba(11,32,62,.12); }
 .filter-label { margin: 4px 0 8px; color: #62738d; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .filter-option { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 40px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: #0a1830; font: inherit; font-size: 15px; font-weight: 600; text-align: left; }
 .filter-option:hover { background: #f2f4f7; }
 .filter-option.active { background: #fff5f6; color: #d42e40; }
+.custom-label { margin-top: 14px; padding-top: 12px; border-top: 1px solid #e8ecf1; }
+.period-field { width: 100%; height: 40px; padding: 0 10px; border: 1px solid #d1d9e4; border-radius: 8px; background: #fff; color: #122947; font: inherit; font-size: 15px; color-scheme: light; }
+.period-field:focus { border-color: #d42e40; outline: none; }
+.period-dates { display: flex; gap: 8px; }
+.period-dates label { flex: 1; min-width: 0; color: #62738d; font-size: 12px; font-weight: 700; }
+.period-dates .period-field { margin-top: 4px; padding: 0 6px; font-size: 14px; }
+.period-help { margin: 8px 0 0; color: #718096; font-size: 12px; }
+.apply-btn { width: 100%; height: 42px; margin-top: 10px; border: 0; border-radius: 10px; background: #dc3042; color: #fff; font: inherit; font-size: 15px; font-weight: 700; }
+.apply-btn:hover { background: #c4283a; }
 /* Period filter: readable text on a white background */
 .export-row select {
   color: #122947;
@@ -569,4 +691,19 @@ button:focus-visible, select:focus-visible { outline: 3px solid #276bcc; outline
   .stock-bars { height: 220px; margin-left: 15px; }
   .stock-legend { align-items: flex-start; flex-direction: column; gap: 8px; margin-top: 35px; }
 }
+/* Compact period menu */
+.filter-menu { width: 250px; padding: 10px; }
+.filter-label { margin: 2px 0 6px; font-size: 11px; }
+.filter-option { height: 34px; padding: 0 10px; font-size: 14px; }
+.custom-label { margin-top: 10px; padding-top: 8px; }
+.period-field { height: 34px; padding: 0 8px; font-size: 14px; }
+.period-dates .period-field { padding: 0 4px; font-size: 13px; }
+.period-dates label { font-size: 11px; }
+.period-help { margin: 6px 0 0; font-size: 11px; }
+.apply-btn { height: 36px; margin-top: 8px; font-size: 14px; }
+.month-list { max-height:150px; margin-top:4px; padding:4px; overflow-y:auto; border:1px solid #e3e8ef; border-radius:8px; }
+.month-item { display:block; width:100%; height:30px; padding:0 8px; border:0; border-radius:6px; background:transparent; color:#0a1830; font:inherit; font-size:14px; text-align:left; }
+.month-item:hover { background:#f2f4f7; }
+.month-item.active { background:#fff5f6; color:#d42e40; font-weight:700; }
+.month-trigger { display:flex; align-items:center; justify-content:space-between; text-align:left; }
 </style>
