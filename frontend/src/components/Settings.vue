@@ -8,7 +8,17 @@
         <template v-else>{{ (profile.name || userEmail || '?').charAt(0).toUpperCase() }}</template>
       </span>
       <div class="profile-info">
-        <h2>{{ profile.name || 'Your account' }}</h2>
+        <div v-if="!editingName" class="name-row">
+          <h2>{{ profile.name || 'Your account' }}</h2>
+          <button class="name-edit" type="button" :disabled="loading" @click="startEditName">
+            <v-icon icon="mdi-pencil-outline" size="18" /> Edit name
+          </button>
+        </div>
+        <form v-else class="name-form" @submit.prevent="saveName">
+          <input v-model="nameDraft" type="text" maxlength="60" placeholder="Your name" aria-label="Your name" :disabled="savingName" autofocus />
+          <button class="name-save" type="submit" :disabled="savingName">{{ savingName ? 'Saving...' : 'Save' }}</button>
+          <button class="name-cancel" type="button" :disabled="savingName" @click="cancelEditName">Cancel</button>
+        </form>
         <p>{{ userEmail || '—' }}</p>
         <span class="role-pill">{{ profile.role || '—' }}</span>
         <small>{{ roleNote }}</small>
@@ -176,6 +186,58 @@ const userEmail = ref('')
 /* ---------- profile ---------- */
 
 const profile = reactive({ name: '', role: '', avatar: '' })
+const userId = ref('')
+const editingName = ref(false)
+const nameDraft = ref('')
+const savingName = ref(false)
+
+function startEditName() {
+  nameDraft.value = profile.name
+  editingName.value = true
+}
+
+function cancelEditName() {
+  if (!savingName.value) editingName.value = false
+}
+
+// Saves the display name on the login account and on the profiles table (Messages and Users read it from there)
+async function saveName() {
+  const name = nameDraft.value.trim().replace(/\s+/g, ' ')
+
+  if (!name) {
+    emit('notice', 'Enter a name.')
+    return
+  }
+
+  savingName.value = true
+
+  try {
+    const { error } = await supabase.auth.updateUser({ data: { full_name: name, name } })
+    if (error) throw error
+
+    profile.name = name
+    editingName.value = false
+
+    let synced = false
+    if (userId.value) {
+      const { data, error: profileError } = await supabase
+        .from('profiles')
+        .update({ full_name: name })
+        .eq('id', userId.value)
+        .select('id')
+
+      if (profileError) console.warn('Could not update the profiles name:', profileError)
+      synced = !profileError && !!data && data.length > 0
+    }
+
+    emit('notice', synced ? 'Name updated' : 'Name updated. Other pages may keep showing the old name for now.')
+  } catch (error: unknown) {
+    console.error('Update name failed:', error)
+    emit('notice', errorMessage(error, 'Could not update the name.'))
+  } finally {
+    savingName.value = false
+  }
+}
 
 const roleNote = computed(() => {
   const role = profile.role.trim().toLowerCase()
@@ -306,6 +368,7 @@ async function loadSettings() {
     if (!user) throw new Error('You are not logged in.')
 
     userEmail.value = user.email ?? ''
+    userId.value = user.id
 
     const meta = (user.user_metadata ?? {}) as Record<string, any>
     const savedBusiness = (meta.business ?? {}) as Record<string, string>
@@ -560,4 +623,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   .pw-drawer .field{display:block;color:#183455;font-size:15px;font-weight:700}.pw-drawer .field input{display:block;box-sizing:border-box;width:100%;height:48px;margin-top:8px;padding:0 16px;border:0;border-radius:10px;background:#f3f4f6;color:#0d2442;font:inherit}.pw-drawer .field input:focus{outline:2px solid #d42e40}.pw-hint{margin:0;color:#62738d;font-size:14px}
   .panel-slide-enter-active,.panel-slide-leave-active{transition:transform .28s ease}.panel-slide-enter-from,.panel-slide-leave-to{transform:translateX(100%)}.panel-fade-enter-active,.panel-fade-leave-active{transition:opacity .28s ease}.panel-fade-enter-from,.panel-fade-leave-to{opacity:0}
   .dialog-error{margin:0;color:#c42a39;font-size:14px;font-weight:500}.save-button:disabled{cursor:not-allowed;opacity:.65}.system-grid strong{overflow-wrap:anywhere;font-size:20px}
+  .name-row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}.name-edit{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border:1px solid #d0d9e4;border-radius:999px;background:#fff;color:#243a5c;font-size:14px;font-weight:700;cursor:pointer}.name-edit:hover:not(:disabled){background:#f2f4f7}.name-edit:disabled{cursor:not-allowed;opacity:.6}
+  .name-form{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.name-form input{box-sizing:border-box;width:min(320px,100%);height:44px;padding:0 14px;border:0;border-radius:10px;background:#f3f4f6;color:#0d2442;font:inherit;font-size:18px;font-weight:700}.name-form input:focus{outline:2px solid #d42e40}.name-save,.name-cancel{height:44px;padding:0 20px;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer}.name-save{border:0;background:#d42e40;color:#fff}.name-save:hover:not(:disabled){background:#bd2636}.name-cancel{border:1px solid #d0d9e4;background:#fff;color:#0a1830}.name-save:disabled,.name-cancel:disabled{cursor:not-allowed;opacity:.6}
 </style>
