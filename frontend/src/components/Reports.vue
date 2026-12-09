@@ -87,7 +87,7 @@
           <article class="panel product-revenue"><h2>Revenue by Product</h2><div v-for="product in chartProducts" :key="product.key" class="product-bar"><span>{{ product.name }}</span><i :style="{ width: percent(product.revenue, maxProductRevenue) + '%', background: product.color }" :title="money(product.revenue)" /></div><div v-if="!chartProducts.length" class="empty">No completed-order item revenue available.</div><div class="product-axis"><span v-for="fraction in [0, 0.25, 0.5, 1]" :key="fraction">{{ compact(maxProductRevenue * fraction) }}</span></div></article>
           <article class="panel share"><h2>Units Sold Share</h2><div class="donut" :style="{ background: unitsGradient }" /><div class="share-key"><span v-for="product in chartProducts" :key="product.key"><i :style="{ background: product.color }" />{{ product.name }}</span><span v-if="otherUnits > 0"><i :style="{ background: OTHER_COLOR }" />Other products</span></div><p v-if="!unitsAvailable" class="report-note">Known valid quantities only; item data is incomplete.</p></article>
         </div>
-        <article class="panel performance"><h2>Product Performance</h2><p class="panel-note">Item revenue = historical unit price × quantity. Delivery charges and order-level discounts may cause differences from order totals.</p><div class="table-wrap"><table><thead><tr><th>#</th><th>Product</th><th>Category</th><th>Units Sold</th><th>Revenue</th><th>Stock</th><th>Revenue Share</th></tr></thead><tbody><tr v-for="product in performance" :key="product.key"><td><b class="rank">{{ product.rank }}</b></td><td><strong>{{ product.name }}</strong></td><td>{{ product.product?.category || '—' }}</td><td>{{ product.sold }}</td><td class="money">{{ money(product.revenue) }}<small v-if="product.missingPrices" class="variant">Partial</small></td><td><em :class="product.product && product.product.stock < 30 ? 'low-stock' : 'good-stock'">{{ product.product?.stock ?? 'Unmatched' }}</em></td><td><div class="share-value"><div class="mini-track"><i :style="{ width: percent(product.revenue, itemRevenue) + '%' }" /></div><span>{{ itemRevenue && !product.missingPrices ? percent(product.revenue, itemRevenue).toFixed(1) + '%' : '—' }}</span></div></td></tr><tr v-if="!performance.length"><td colspan="7">No valid item quantities in completed orders.</td></tr></tbody></table></div></article>
+        <article class="panel performance"><h2>Product Performance</h2><p class="panel-note">Item revenue = historical unit price × quantity. Delivery charges and order-level discounts may cause differences from order totals.</p><div class="table-wrap"><table><thead><tr><th>#</th><th>Product</th><th>Category</th><th>Units Sold</th><th>Revenue</th><th>Stock</th><th>Revenue Share</th></tr></thead><tbody><tr v-for="product in performance" :key="product.key"><td><b class="rank">{{ product.rank }}</b></td><td><strong>{{ product.name }}</strong></td><td>{{ product.product?.category || '—' }}</td><td>{{ product.sold }}</td><td class="money">{{ money(product.revenue) }}<small v-if="product.missingPrices" class="variant">Partial</small></td><td><em :class="product.product && product.product.stock < 30 ? 'low-stock' : 'good-stock'">{{ product.product?.stock ?? 'Not in inventory' }}</em></td><td><div class="share-value"><div class="mini-track"><i :style="{ width: percent(product.revenue, itemRevenue) + '%' }" /></div><span>{{ itemRevenue && !product.missingPrices ? percent(product.revenue, itemRevenue).toFixed(1) + '%' : '—' }}</span></div></td></tr><tr v-if="!performance.length"><td colspan="7">No valid item quantities in completed orders.</td></tr></tbody></table></div></article>
         <div class="charts"><article class="panel customer-trend"><h2>Orders &amp; Customers Trend</h2><div class="trend-bars"><div v-for="row in monthly" :key="row.key"><div class="trend-pair"><i class="t-orders" :style="{ height: percent(row.orders, maxOrders) + '%' }" :title="`${row.orders} orders`" /><i class="t-customers" :style="{ height: percent(row.newCustomers, maxOrders) + '%' }" :title="`${row.newCustomers} new customers`" /></div><span>{{ row.short }}</span></div></div><div class="legend"><span><i class="l-orders" /> Orders</span><span><i class="l-customers" /> New Customers</span></div></article><article class="panel category"><h2>Units Sold by Category</h2><div v-for="(category, index) in categories" :key="category.name" class="bar"><span>{{ category.name }}</span><i :style="{ width: percent(category.value, maxCategory) + '%', background: shade(index) }" :title="`${category.value} units`" /></div><div class="axis"><span v-for="fraction in [0, .25, .5, .75, 1]" :key="fraction">{{ Math.round(maxCategory * fraction) }}</span></div></article></div>
       </template>
       <template v-else>
@@ -108,7 +108,7 @@ import { supabase } from '@/lib/supabaseClient'
 type Raw = Record<string, unknown>
 type Item = { productId: string; name: string; quantity: number | null; price: number | null }
 type Order = { id: string; userId: string; total: number | null; status: string; date: string; items: Item[]; validItems: boolean }
-type Product = { id: string; name: string; category: string; size: string; stock: number; price: number }
+type Product = { id: string; name: string; productType: string; category: string; size: string; stock: number; price: number }
 type Profile = { id: string; name: string; role: string }
 type Sales = { key: string; name: string; sold: number; revenue: number; missingPrices: number; product: Product | null }
 const emit = defineEmits<{ notice: [message: string] }>()
@@ -354,14 +354,65 @@ function parseItems(value: unknown) {
   }
   return { items, valid }
 }
+// Finds the inventory product an order line belongs to. Order lines come in several styles:
+// "Tikboy Longganisa: Regular - Big [Regular, Big]", "Tikboy Longganisa [Regular, Big]" and older ones like
+// "Tikboy Embutido [Pork · Small]", so the product id, the exact name, the name without the bracket, and the
+// variant words inside the bracket are tried in that order. A line that fits several products stays unmatched.
+// Older orders spell "longganisa" in other ways
+const SPELLING: Record<string, string> = { longanisa: 'longganisa', longaniza: 'longganisa', longganiza: 'longganisa' }
+function words(value: string) { return norm(value).split(/[^a-z0-9]+/).filter(Boolean).map(word => SPELLING[word] || word) }
+function typeWords(product: Product) { return words(product.productType || product.name.split(':')[0] || '').filter(word => word !== 'tikboy') }
+function variantWords(product: Product) { return words([product.category, product.size].filter(Boolean).join(' ')) }
 function matchProduct(item: Item) {
-  if (item.productId) return products.value.find(p => p.id === item.productId) || null
-  const matches = products.value.filter(p => {
+  if (item.productId) {
+    const byId = products.value.find(p => p.id === item.productId)
+    if (byId) return byId
+  }
+  const key = norm(item.name)
+  const base = norm(item.name.replace(/\s*[\[(].*$/, ''))
+  const bracket = item.name.match(/[\[(]([^\])]*)[\])]?/)?.[1] || ''
+
+  const exact = products.value.filter(p => {
     const parts = [p.category, p.size].filter(Boolean)
-    const labels = [...(parts.length ? [] : [p.name]), `${p.name} [${parts.join(', ')}]`, `${p.name} (${parts.join(' – ')})`, `${p.name} (${parts.join(', ')})`]
-    return labels.some(label => norm(label) === norm(item.name))
+    const variant = parts.length ? ` [${parts.join(', ')}]` : ''
+    const labels = [p.name, `${p.name}${variant}`, `${p.productType || p.name}${variant}`, `${p.name} (${parts.join(' – ')})`, `${p.name} (${parts.join(', ')})`]
+    return labels.some(label => norm(label) === key)
   })
-  return matches.length === 1 ? matches[0] || null : null
+  if (exact.length === 1) return exact[0] || null
+
+  const byFullName = products.value.filter(p => norm(p.name) === base)
+  if (byFullName.length === 1) return byFullName[0] || null
+
+  const sameName = products.value.filter(p => norm(p.name) === base || (p.productType && norm(p.productType) === base))
+  if (sameName.length === 1) return sameName[0] || null
+  if (sameName.length > 1) {
+    const plain = sameName.filter(p => !p.category && !p.size)
+    if (plain.length === 1) return plain[0] || null
+
+    // The variant words of one product are all inside the bracket, e.g. "[Pork · Small]"
+    const inBracket = new Set(words(bracket))
+    const fits = sameName.filter(p => {
+      const own = words([p.category, p.size].filter(Boolean).join(' '))
+      return own.length > 0 && own.every(word => inBracket.has(word))
+    })
+    if (fits.length === 1) return fits[0] || null
+  }
+
+  // Last try, for names like "Longanisa (Pork) [Regular, Small]" or "Longanisa Chicken [Regular, Small]":
+  // the product family and its variant words are all somewhere in the item name
+  const all = new Set(words(item.name))
+  // Before Embutido was split into Pork and Chicken, the plain one was the pork Embutido
+  if (all.has('embutido') && all.has('regular') && !all.has('pork') && !all.has('chicken')) all.add('pork')
+  const nameOnly = new Set(words(item.name.replace(/\[[^\]]*\]?/g, ' ')))
+  const family = products.value.filter(p => { const type = typeWords(p); return type.length > 0 && type.every(word => all.has(word)) })
+  const fits = family.filter(p => { const own = variantWords(p); return own.length > 0 && own.every(word => all.has(word)) })
+  if (fits.length === 1) return fits[0] || null
+  if (fits.length > 1) {
+    // a word written outside the bracket, like "Chicken", decides between them
+    const named = fits.filter(p => variantWords(p).some(word => nameOnly.has(word)))
+    if (named.length === 1) return named[0] || null
+  }
+  return null
 }
 const performance = computed(() => {
   const totals = new Map<string, Sales>()
@@ -399,7 +450,7 @@ const soldById = computed(() => new Map(performance.value.filter(p => p.product)
 const categories = computed(() => {
   const totals = new Map<string, number>()
   for (const product of performance.value) {
-    const category = product.product ? product.product.category || 'Uncategorized' : 'Unmatched product'
+    const category = product.product ? product.product.category || 'Uncategorized' : 'Not in inventory'
     totals.set(category, (totals.get(category) || 0) + product.sold)
   }
   return [...totals].map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value)
@@ -412,12 +463,21 @@ const warning = computed(() => {
   const invalidTotals = completedOrders.value.filter(o => o.total === null).length
   const invalidItems = completedOrders.value.filter(o => !o.validItems).length
   const invalidPrices = completedOrders.value.reduce((sum, o) => sum + o.items.filter(i => i.price === null).length, 0)
-  const unmatched = performance.value.filter(p => !p.product).length
+  // Sold items that are not in the inventory any more (a product you removed, like an old "Hotdog") are just
+  // shown as "Not in inventory". Only an item that fits SEVERAL current products is worth a warning.
+  const ambiguous = performance.value.filter(p => {
+    if (p.product) return false
+    const itemWords = new Set(words(p.name))
+    return products.value.some(prod => { const type = typeWords(prod); return type.length > 0 && type.every(word => itemWords.has(word)) })
+  })
   if (invalidDates) messages.push(`${invalidDates} orders excluded: missing/invalid creation date.`)
   if (invalidTotals) messages.push(`${invalidTotals} completed orders have invalid totals; revenue is partial.`)
   if (invalidItems) messages.push(`${invalidItems} completed orders have missing/invalid quantities. Product charts and tables show known quantities only.`)
   if (invalidPrices) messages.push(`${invalidPrices} item lines have invalid prices; item revenue is partial.`)
-  if (unmatched) messages.push(`${unmatched} sales groups are unmatched to inventory and excluded from inventory-row sales.`)
+  if (ambiguous.length) {
+    const shown = ambiguous.slice(0, 8).map(p => p.name).join('; ') + (ambiguous.length > 8 ? `; and ${ambiguous.length - 8} more` : '')
+    messages.push(`${ambiguous.length} sold item${ambiguous.length === 1 ? '' : 's'} could fit more than one current product (${shown}), so they are not counted in the inventory rows. Their sales still count in revenue and totals.`)
+  }
   return messages.join(' ')
 })
 function errorText(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error) }
@@ -438,7 +498,15 @@ async function loadReports() {
   loadError.value = ''
   itemError.value = ''
   try {
-    const [base, inventory] = await Promise.all([readPages('orders', 'id, user_id, total, status, date_created'), readPages('products', 'id, name, category, size, stock, price')])
+    // product_type is used to match old order lines; it is skipped if the column does not exist
+    const readProducts = async () => {
+      try { return await readPages('products', 'id, name, product_type, category, size, stock, price') }
+      catch (error: unknown) {
+        if ((error as { code?: string })?.code === '42703') return readPages('products', 'id, name, category, size, stock, price')
+        throw error
+      }
+    }
+    const [base, inventory] = await Promise.all([readPages('orders', 'id, user_id, total, status, date_created'), readProducts()])
     const items = new Map<string, unknown>()
     try {
       for (const row of await readPages('orders', 'id, items')) items.set(id(row.id), row.items)
@@ -447,7 +515,7 @@ async function loadReports() {
       const parsed = parseItems(items.get(id(row.id)))
       return { id: id(row.id), userId: id(row.user_id), total: num(row.total), status: str(row.status).toLowerCase() || 'pending', date: dateKey(str(row.date_created)), items: parsed.items, validItems: parsed.valid }
     })
-    products.value = inventory.map(row => ({ id: id(row.id), name: str(row.name), category: str(row.category), size: str(row.size), stock: num(row.stock) ?? 0, price: num(row.price) ?? 0 }))
+    products.value = inventory.map(row => ({ id: id(row.id), name: str(row.name), productType: str(row.product_type), category: str(row.category), size: str(row.size), stock: num(row.stock) ?? 0, price: num(row.price) ?? 0 }))
     customerError.value = ''
     try {
       profiles.value = (await readPages('profiles', 'id, full_name, role')).map(row => ({ id: id(row.id), name: str(row.full_name) || 'Unnamed customer', role: str(row.role) || 'customer' }))
@@ -469,7 +537,7 @@ function exportRows(): (string | number)[][] {
     ['Customer metrics', customerError.value || 'From profiles and orders; staff roles excluded'], [],
   ]
   if (activeTab.value === 'Inventory Report') return [...meta, ['Product', 'Category', 'Size', 'Current Stock', 'Matched Period Units Sold', 'Sell-through'], ...products.value.map(p => [p.name, p.category, p.size, p.stock, unitsAvailable.value ? soldById.value.get(p.id) || 0 : 'Unavailable', 'Unavailable'])]
-  if (activeTab.value === 'Product Report') return [...meta, ['Product', 'Category', 'Units Sold', 'Known Item Revenue', 'Missing Price Lines', 'Current Stock'], ...performance.value.map(p => [p.name, p.product?.category || '', p.sold, p.revenue, p.missingPrices, p.product?.stock ?? 'Unmatched'])]
+  if (activeTab.value === 'Product Report') return [...meta, ['Product', 'Category', 'Units Sold', 'Known Item Revenue', 'Missing Price Lines', 'Current Stock'], ...performance.value.map(p => [p.name, p.product?.category || '', p.sold, p.revenue, p.missingPrices, p.product?.stock ?? 'Not in inventory'])]
   if (activeTab.value === 'Customer Report') return [...meta, ['Customer', 'Role', 'Orders', 'Total Spent', 'Segment'], ...customerList.value.map(c => [c.name, c.role, c.orders, c.spent, c.status])]
   return [...meta, ['Month', 'Revenue', 'All Orders', 'New Customers', 'Completed Orders', 'Avg Completed Order Value', 'Revenue Change'], ...monthly.value.map(r => [r.label, r.revenue, r.orders, r.newCustomers, r.completed, r.completed ? r.revenue / r.completed : 0, growthText(r.change)])]
 }

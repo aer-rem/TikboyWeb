@@ -75,7 +75,12 @@
                   <button aria-label="View customer" title="View details" @click="openDetails(customer.id)">
                     <v-icon icon="mdi-eye-outline" />
                   </button>
-                  <button aria-label="Message customer" @click="notice('Opening chat with ' + customer.name)">
+                  <button
+                    aria-label="Send a message"
+                    title="Send a message"
+                    :disabled="customer.id === myId"
+                    @click="openChat(customer.id)"
+                  >
                     <v-icon icon="mdi-message-outline" />
                   </button>
                 </div>
@@ -141,6 +146,19 @@
                   <div><dt>Profile updated</dt><dd>{{ selected.updated }}</dd></div>
                   <div><dt>User ID</dt><dd class="mono">{{ selected.id }}</dd></div>
                 </dl>
+
+                <div v-if="canEditRole" class="role-editor">
+                  <label for="role-select">Change role</label>
+                  <div class="role-row">
+                    <select id="role-select" v-model="roleDraft" :disabled="savingRole">
+                      <option v-for="option in roleOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                    </select>
+                    <button type="button" class="role-save" :disabled="savingRole || !roleChanged" @click="saveRole">
+                      {{ savingRole ? 'Saving...' : 'Save role' }}
+                    </button>
+                  </div>
+                  <small>Only admins can change roles. Choose Admin to let this person manage the shop too.</small>
+                </div>
               </section>
 
               <section v-if="selected.isRider">
@@ -178,7 +196,59 @@
 
             <footer class="drawer-footer">
               <button class="close-btn" type="button" @click="closeDetails">Close</button>
+              <button v-if="selected.id !== myId" class="msg-btn" type="button" @click="openChat(selected.id)">
+                <v-icon icon="mdi-message-outline" size="18" /> Send message
+              </button>
             </footer>
+          </aside>
+        </Transition>
+
+        <!-- SEND A MESSAGE PANEL -->
+        <Transition name="panel-fade">
+          <div v-if="chatUser" class="panel-overlay chat-overlay" @click="closeChat" />
+        </Transition>
+
+        <Transition name="panel-slide">
+          <aside v-if="chatUser" class="details-drawer chat-drawer" role="dialog" aria-label="Send a message">
+            <header class="drawer-header">
+              <div class="drawer-person">
+                <b>{{ chatUser.initial }}</b>
+                <div>
+                  <h3>{{ chatUser.name }}</h3>
+                  <p><span class="cap">{{ chatUser.role }}</span><template v-if="chatUser.email"> · {{ chatUser.email }}</template></p>
+                </div>
+              </div>
+              <button class="drawer-close" type="button" aria-label="Close messages" @click="closeChat">
+                <v-icon icon="mdi-close" />
+              </button>
+            </header>
+
+            <div ref="chatBox" class="chat-body">
+              <p v-if="chatLoading" class="muted">Loading messages...</p>
+              <p v-else-if="chatError" class="chat-error" role="alert">{{ chatError }}</p>
+              <p v-else-if="!chatItems.length" class="muted">No messages yet. Write the first one below.</p>
+
+              <div v-for="item in chatItems" :key="item.id" :class="['bubble-row', { mine: item.mine }]">
+                <div class="bubble">
+                  <span>{{ item.text }}</span>
+                  <small>{{ item.time }}</small>
+                </div>
+              </div>
+            </div>
+
+            <form class="chat-form" @submit.prevent="sendChat">
+              <textarea
+                v-model="chatText"
+                rows="2"
+                placeholder="Write a message..."
+                aria-label="Message"
+                :disabled="chatSending"
+                @keydown.enter.exact.prevent="sendChat"
+              />
+              <button type="submit" class="chat-send" :disabled="chatSending || !chatText.trim()">
+                <v-icon icon="mdi-send" size="18" /> {{ chatSending ? 'Sending...' : 'Send' }}
+              </button>
+            </form>
           </aside>
         </Transition>
       </v-theme-provider>
@@ -187,7 +257,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { supabase } from '@/lib/supabaseClient'
 
 type ProfileRow = {
@@ -473,11 +543,269 @@ function closeDetails() {
   selectedId.value = null
 }
 
+/* ---------- who is logged in, and changing roles (admins only) ---------- */
+
+const myId = ref('')
+const myRole = ref('')
+const iAmAdmin = computed(() => ['admin', 'owner'].includes(myRole.value))
+
+async function loadMe() {
+  try {
+    const { data } = await supabase.auth.getUser()
+    if (!data.user) return
+    myId.value = data.user.id
+
+    const { data: row } = await supabase.from('profiles').select('role').eq('id', data.user.id).maybeSingle()
+    myRole.value = String((row as { role?: string | null } | null)?.role ?? '').trim().toLowerCase()
+  } catch (error: unknown) {
+    console.error('Could not read my account:', error)
+  }
+}
+
+const baseRoles = [
+  { value: 'customer', label: 'Customer' },
+  { value: 'employee', label: 'Employee' },
+  { value: 'rider', label: 'Rider' },
+  { value: 'admin', label: 'Admin' },
+]
+
+const roleDraft = ref('')
+const savingRole = ref(false)
+
+// An account with another role word (staff, manager...) keeps it in the list
+const roleOptions = computed(() => {
+  const current = (selected.value?.role || '').trim().toLowerCase()
+  if (current && !baseRoles.some((role) => role.value === current)) {
+    return [{ value: current, label: current.charAt(0).toUpperCase() + current.slice(1) }, ...baseRoles]
+  }
+  return baseRoles
+})
+
+watch(
+  selected,
+  (user) => {
+    roleDraft.value = user ? user.role.trim().toLowerCase() : ''
+  },
+  { immediate: true },
+)
+
+const canEditRole = computed(() => iAmAdmin.value && !!selected.value && selected.value.id !== myId.value)
+const roleChanged = computed(
+  () => !!selected.value && !!roleDraft.value && roleDraft.value !== selected.value.role.trim().toLowerCase(),
+)
+
+async function saveRole() {
+  const user = selected.value
+  const role = roleDraft.value
+  if (!user || !role || !roleChanged.value) return
+
+  const wasAdmin = ['admin', 'owner'].includes(user.role.trim().toLowerCase())
+  if (role === 'admin' && !confirm(`Make ${user.name} an admin? They will be able to manage orders, inventory, users and settings.`)) return
+  if (wasAdmin && role !== 'admin' && !confirm(`Remove admin access from ${user.name}?`)) return
+
+  savingRole.value = true
+
+  try {
+    const { data, error } = await supabase.from('profiles').update({ role }).eq('id', user.id).select('id')
+    if (error) throw error
+
+    if (!data || !data.length) {
+      throw new Error('The role was not changed. Run user-roles.sql in Supabase (only admins may change roles), then try again.')
+    }
+
+    emit('notice', `${user.name} is now ${role}.`)
+    await loadCustomers()
+  } catch (error: unknown) {
+    console.error('Change role failed:', error)
+    emit('notice', (error as { message?: string })?.message ?? 'Could not change the role.')
+    roleDraft.value = user.role.trim().toLowerCase()
+  } finally {
+    savingRole.value = false
+  }
+}
+
+/* ---------- sending a message to a user ---------- */
+
+type ChatItem = { id: string; text: string; mine: boolean; time: string; at: number }
+
+const STAFF_TABLE = 'staff_messages'
+const SUPPORT_TABLE = 'support_messages'
+// A support_messages row whose sender is the shop team is our own reply
+const STAFF_SENDER = /admin|staff|support|owner|manager|employee|agent|store|shop|business|tikboy|seller|rider/i
+const ZONE_AT_END = /(Z|[+-]\d{2}(:?\d{2})?)$/i
+
+const chatId = ref<string | null>(null)
+const chatUser = computed(() => customers.value.find((customer) => customer.id === chatId.value) || null)
+const chatItems = ref<ChatItem[]>([])
+const chatLoading = ref(false)
+const chatError = ref('')
+const chatText = ref('')
+const chatSending = ref(false)
+const chatBox = ref<HTMLElement | null>(null)
+
+// The customer app saves times without a timezone (already local time), so those are read as local time
+function readTime(value: unknown) {
+  let text = String(value ?? '').trim()
+  if (!text) return 0
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(text) && !ZONE_AT_END.test(text)) text = text.replace(' ', 'T')
+  const time = new Date(text).getTime()
+  return Number.isNaN(time) ? 0 : time
+}
+
+function showTime(at: number) {
+  return at
+    ? new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : ''
+}
+
+function localStamp() {
+  const d = new Date()
+  const p = (n: number, size = 2) => String(n).padStart(size, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`
+}
+
+function scrollChat() {
+  nextTick(() => {
+    if (chatBox.value) chatBox.value.scrollTop = chatBox.value.scrollHeight
+  })
+}
+
+async function openChat(id: string) {
+  if (!id || id === myId.value) return
+
+  chatId.value = id
+  chatItems.value = []
+  chatText.value = ''
+  chatError.value = ''
+  chatLoading.value = true
+
+  try {
+    const user = customers.value.find((customer) => customer.id === id)
+    if (!user) throw new Error('This user was not found.')
+
+    if (user.isStaff) {
+      if (!myId.value) await loadMe()
+
+      const { data, error } = await supabase
+        .from(STAFF_TABLE)
+        .select('*')
+        .or(`and(sender_id.eq.${myId.value},recipient_id.eq.${id}),and(sender_id.eq.${id},recipient_id.eq.${myId.value})`)
+        .order('created_at', { ascending: true })
+
+      if (error) throw error
+
+      chatItems.value = ((data || []) as Record<string, unknown>[]).map((row) => {
+        const at = readTime(row.created_at)
+        return { id: `s-${String(row.id)}`, text: String(row.body ?? ''), mine: row.sender_id === myId.value, time: showTime(at), at }
+      })
+
+      // Messages they sent are now read
+      await supabase.from(STAFF_TABLE).update({ is_read: true }).eq('sender_id', id).eq('recipient_id', myId.value).eq('is_read', false)
+    } else {
+      const { data, error } = await supabase.from(SUPPORT_TABLE).select('*').eq('user_id', id)
+      if (error) throw error
+
+      const items: ChatItem[] = []
+      for (const row of (data || []) as Record<string, unknown>[]) {
+        const at = readTime(row.created_at)
+        const text = String(row.message ?? row.content ?? row.text ?? row.body ?? '').trim()
+        const mine = STAFF_SENDER.test(String(row.sender ?? ''))
+        if (text) items.push({ id: `c-${String(row.id)}`, text, mine, time: showTime(at), at })
+
+        // A reply saved on the customer's own row
+        const reply = String(row.reply ?? '').trim()
+        if (reply) {
+          const replyAt = readTime(row.replied_at) || at
+          items.push({ id: `r-${String(row.id)}`, text: reply, mine: true, time: showTime(replyAt), at: replyAt })
+        }
+      }
+      chatItems.value = items.sort((a, b) => a.at - b.at)
+    }
+  } catch (error: unknown) {
+    console.error('Load chat failed:', error)
+    chatError.value = (error as { message?: string })?.message ?? 'Could not load the messages.'
+  } finally {
+    chatLoading.value = false
+    scrollChat()
+  }
+}
+
+function closeChat() {
+  if (!chatSending.value) chatId.value = null
+}
+
+async function sendChat() {
+  const user = chatUser.value
+  const text = chatText.value.trim()
+  if (!user || !text || chatSending.value) return
+
+  chatSending.value = true
+
+  try {
+    if (user.isStaff) {
+      if (!myId.value) await loadMe()
+
+      const { data, error } = await supabase
+        .from(STAFF_TABLE)
+        .insert({ sender_id: myId.value, recipient_id: user.id, body: text })
+        .select('*')
+
+      if (error) throw error
+      if (!data || !data.length) throw new Error('The message was not sent. Run staff-messages.sql in Supabase, then try again.')
+
+      const row = data[0] as Record<string, unknown>
+      const at = readTime(row.created_at) || Date.now()
+      chatItems.value = [...chatItems.value, { id: `s-${String(row.id)}`, text, mine: true, time: showTime(at), at }]
+    } else {
+      // Use the same sender word and time style the Messages page uses for the shop's replies
+      const { data: sample } = await supabase.from(SUPPORT_TABLE).select('*').order('created_at', { ascending: false }).limit(30)
+      const rows = (sample || []) as Record<string, unknown>[]
+      const earlier = rows.find((row) => STAFF_SENDER.test(String(row.sender ?? '')))
+      const sender = earlier ? String(earlier.sender) : 'admin'
+      const times = rows.map((row) => String(row.created_at ?? '').trim()).filter(Boolean)
+      const localTimes = times.length > 0 && !times.some((time) => ZONE_AT_END.test(time))
+
+      const { data, error } = await supabase
+        .from(SUPPORT_TABLE)
+        .insert({
+          user_id: user.id,
+          sender,
+          user_name: 'Admin',
+          message: text,
+          ...(localTimes ? { created_at: localStamp() } : {}),
+        })
+        .select('*')
+
+      if (error) throw error
+      if (!data || !data.length) throw new Error('The message was not sent. Run support-messages-setup.sql in Supabase, then try again.')
+
+      const row = data[0] as Record<string, unknown>
+      const at = readTime(row.created_at) || Date.now()
+      chatItems.value = [...chatItems.value, { id: `c-${String(row.id)}`, text, mine: true, time: showTime(at), at }]
+
+      // The customer's earlier messages now count as answered
+      await supabase.from(SUPPORT_TABLE).update({ replied: true, replied_at: new Date().toISOString(), is_read: true }).eq('user_id', user.id)
+    }
+
+    chatText.value = ''
+    chatError.value = ''
+    scrollChat()
+  } catch (error: unknown) {
+    console.error('Send message failed:', error)
+    emit('notice', (error as { message?: string })?.message ?? 'Could not send the message.')
+  } finally {
+    chatSending.value = false
+  }
+}
+
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && selectedId.value) closeDetails()
+  if (event.key !== 'Escape') return
+  if (chatId.value) closeChat()
+  else if (selectedId.value) closeDetails()
 }
 
 onMounted(() => {
+  loadMe()
   loadCustomers()
   window.addEventListener('keydown', onKeydown)
 })
@@ -548,4 +876,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .panel-slide-enter-from,.panel-slide-leave-to { transform:translateX(100%); }
 .panel-fade-enter-active,.panel-fade-leave-active { transition:opacity .28s ease; }
 .panel-fade-enter-from,.panel-fade-leave-to { opacity:0; }
+
+/* Role editor */
+.role-editor { margin-top:14px; padding:14px; border:1px solid #e0e5ec; border-radius:12px; background:#fafbfc; }
+.role-editor label { display:block; margin-bottom:8px; color:#183455; font-size:14px; font-weight:700; }
+.role-row { display:flex; gap:10px; }
+.role-row select { flex:1; min-width:0; height:44px; padding:0 12px; border:1px solid #d0d9e4; border-radius:10px; background:#fff; color:#0a1830; font:inherit; font-size:15px; font-weight:600; }
+.role-row select:focus { border-color:#d42e40; outline:none; }
+.role-save { height:44px; padding:0 18px; border:0; border-radius:10px; background:#d42e40; color:#fff; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.role-save:hover:not(:disabled) { background:#bd2636; }
+.role-save:disabled { cursor:not-allowed; opacity:.5; }
+.role-editor small { display:block; margin-top:8px; color:#62738d; font-size:13px; }
+
+/* Footer buttons and the message panel */
+.drawer-footer { display:flex; gap:12px; }
+.close-btn { flex:1; width:auto; }
+.msg-btn { display:inline-flex; flex:1.4; align-items:center; justify-content:center; gap:8px; height:48px; border:0; border-radius:10px; background:#d42e40; color:#fff; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.msg-btn:hover { background:#bd2636; }
+.actions button:disabled { cursor:not-allowed; opacity:.35; }
+.chat-overlay { z-index:1600; }
+.chat-drawer { z-index:1700; }
+.chat-drawer .cap { text-transform:capitalize; }
+.chat-body { display:flex; flex:1; flex-direction:column; gap:10px; padding:20px 24px; overflow-y:auto; background:#f6f8fb; }
+.bubble-row { display:flex; }
+.bubble-row.mine { justify-content:flex-end; }
+.bubble { max-width:80%; padding:10px 14px; border-radius:14px; background:#fff; color:#0a1830; font-size:15px; line-height:1.45; box-shadow:0 1px 2px rgba(11,32,62,.08); overflow-wrap:anywhere; white-space:pre-wrap; }
+.bubble small { display:block; margin-top:4px; color:#62738d; font-size:12px; }
+.bubble-row.mine .bubble { background:#d42e40; color:#fff; }
+.bubble-row.mine .bubble small { color:rgba(255,255,255,.8); }
+.chat-error { margin:0; color:#c42a39; font-size:14px; font-weight:500; }
+.chat-form { display:flex; flex-direction:column; gap:10px; padding:16px 24px; border-top:1px solid #e1e6ec; background:#fff; }
+.chat-form textarea { box-sizing:border-box; width:100%; min-height:64px; padding:12px 14px; border:1px solid #d0d9e4; border-radius:10px; background:#fff; color:#0a1830; font:inherit; font-size:15px; resize:vertical; }
+.chat-form textarea:focus { border-color:#d42e40; outline:none; }
+.chat-send { display:inline-flex; align-items:center; justify-content:center; gap:8px; height:46px; border:0; border-radius:10px; background:#d42e40; color:#fff; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.chat-send:hover:not(:disabled) { background:#bd2636; }
+.chat-send:disabled { cursor:not-allowed; opacity:.5; }
 </style>

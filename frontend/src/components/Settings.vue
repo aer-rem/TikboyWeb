@@ -56,8 +56,7 @@
           <label class="field">Opens at<input v-model="store.opens" type="time" :disabled="savingStore || !storeReady" /></label>
           <label class="field">Closes at<input v-model="store.closes" type="time" :disabled="savingStore || !storeReady" /></label>
         </div>
-        <div class="form-grid">
-          <label class="field">Delivery fee (₱)<input v-model="store.deliveryFee" type="number" min="0" step="0.01" :disabled="savingStore || !storeReady" /></label>
+        <div class="form-grid single">
           <label class="field">Minimum order (₱)<input v-model="store.minOrder" type="number" min="0" step="0.01" :disabled="savingStore || !storeReady" /></label>
         </div>
         <div class="form-grid single">
@@ -253,7 +252,7 @@ const STORE_TABLE = 'store_settings'
 const storeReady = ref(true)
 const savingStore = ref(false)
 const togglingOpen = ref(false)
-const store = reactive({ acceptingOrders: true, opens: '', closes: '', deliveryFee: '0', minOrder: '0', areas: '', lowStock: '30', riderLimit: '10' })
+const store = reactive({ acceptingOrders: true, opens: '', closes: '', minOrder: '0', areas: '', lowStock: '30', riderLimit: '10' })
 
 /* ---------- password dialog ---------- */
 
@@ -384,7 +383,6 @@ async function loadSettings() {
       store.acceptingOrders = shared.accepting_orders !== false
       store.opens = String(shared.opening_time ?? '')
       store.closes = String(shared.closing_time ?? '')
-      store.deliveryFee = String(shared.delivery_fee ?? 0)
       store.minOrder = String(shared.min_order ?? 0)
       store.areas = String(shared.delivery_areas ?? '')
       store.lowStock = String(shared.low_stock_level ?? 30)
@@ -547,12 +545,10 @@ async function setAccepting(event: Event) {
 }
 
 async function saveStore() {
-  const fee = Number(store.deliveryFee || 0)
   const min = Number(store.minOrder || 0)
   const low = Number(store.lowStock)
   const riderLimit = Number(store.riderLimit)
 
-  if (!Number.isFinite(fee) || fee < 0) return emit('notice', 'Enter a delivery fee of 0 or more.')
   if (!Number.isFinite(min) || min < 0) return emit('notice', 'Enter a minimum order of 0 or more.')
   if (!Number.isInteger(low) || low < 1 || low > 10000) return emit('notice', 'Enter a whole low-stock level of at least 1.')
   if (!Number.isInteger(riderLimit) || riderLimit < 1 || riderLimit > 200) return emit('notice', 'Enter a whole rider delivery limit between 1 and 200.')
@@ -563,7 +559,7 @@ async function saveStore() {
     await saveStoreFields({
       opening_time: store.opens || null,
       closing_time: store.closes || null,
-      delivery_fee: fee,
+      delivery_fee: 0, // there is no delivery fee any more, so any old saved fee is cleared
       min_order: min,
       delivery_areas: store.areas.trim() || null,
       low_stock_level: low,
