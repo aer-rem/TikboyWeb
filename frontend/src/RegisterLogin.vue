@@ -15,7 +15,7 @@
           />
         </div>
 
-        <v-card v-if="!registrationOpen" class="access-card" elevation="0">
+        <v-card v-if="!registrationOpen && !forgotOpen" class="access-card" elevation="0">
           <div class="shield-badge">
             <v-icon icon="mdi-shield-outline" size="38" />
           </div>
@@ -83,12 +83,120 @@
             </v-btn>
           </v-form>
 
+          <div class="text-actions">
+            <button
+              class="text-action"
+              type="button"
+              @click="openRegistration"
+            >
+              Create an Account
+            </button>
+
+            <button
+              class="text-action"
+              type="button"
+              @click="openForgot"
+            >
+              Forgot password?
+            </button>
+          </div>
+        </v-card>
+
+        <v-card v-else-if="forgotOpen" class="access-card" elevation="0">
+          <div class="shield-badge">
+            <v-icon icon="mdi-lock-reset" size="38" />
+          </div>
+
+          <header class="access-header">
+            <h1>Forgot Password</h1>
+
+            <p>
+              Choose a new password. An admin has to approve it before you can log in with it.
+            </p>
+          </header>
+
+          <v-form @submit.prevent="requestPasswordReset">
+            <label for="forgot-email">
+              <v-icon icon="mdi-email-outline" size="21" />
+              Email Address
+            </label>
+
+            <v-text-field
+              id="forgot-email"
+              v-model="forgot.email"
+              aria-label="Email address"
+              class="access-input"
+              hide-details
+              placeholder="Enter your email address"
+              type="email"
+              autocomplete="username"
+              variant="solo"
+              :disabled="forgotSending"
+            />
+
+            <label for="forgot-password">
+              <v-icon icon="mdi-lock-outline" size="21" />
+              New Password
+            </label>
+
+            <v-text-field
+              id="forgot-password"
+              v-model="forgot.password"
+              aria-label="New password"
+              class="access-input"
+              hide-details
+              placeholder="Use at least 8 characters"
+              type="password"
+              autocomplete="new-password"
+              variant="solo"
+              :disabled="forgotSending"
+            />
+
+            <label for="forgot-confirm">
+              <v-icon icon="mdi-lock-check-outline" size="21" />
+              Confirm New Password
+            </label>
+
+            <v-text-field
+              id="forgot-confirm"
+              v-model="forgot.confirm"
+              aria-label="Confirm new password"
+              class="access-input"
+              hide-details
+              placeholder="Re-enter your new password"
+              type="password"
+              autocomplete="new-password"
+              variant="solo"
+              :disabled="forgotSending"
+            />
+
+            <p
+              v-if="forgotMessage"
+              :class="['form-message', forgotMessageType]"
+              role="alert"
+            >
+              {{ forgotMessage }}
+            </p>
+
+            <v-btn
+              block
+              class="submit-button"
+              size="x-large"
+              type="submit"
+              :loading="forgotSending"
+            >
+              Send for Approval
+              <v-icon icon="mdi-arrow-right" end />
+            </v-btn>
+          </v-form>
+
           <button
             class="text-action"
             type="button"
-            @click="openRegistration"
+            :disabled="forgotSending"
+            @click="closeForgot"
           >
-            Create an Owner Account
+            Back to Login
           </button>
         </v-card>
 
@@ -236,7 +344,7 @@
         </p>
 
         <button
-          v-if="!registrationOpen"
+          v-if="!registrationOpen && !forgotOpen"
           class="back-link"
           type="button"
           @click="backToStore"
@@ -265,6 +373,12 @@ const registrationOpen = ref(false)
 const registering = ref(false)
 const registrationMessage = ref('')
 const registrationMessageType = ref<'error' | 'success'>('error')
+
+const forgotOpen = ref(false)
+const forgotSending = ref(false)
+const forgotMessage = ref('')
+const forgotMessageType = ref<'error' | 'success'>('error')
+const forgot = ref({ email: '', password: '', confirm: '' })
 
 const registration = ref({
   firstName: '',
@@ -303,6 +417,63 @@ function openRegistration() {
 
 function closeRegistration() {
   registrationOpen.value = false
+}
+
+function openForgot() {
+  forgot.value = { email: email.value.trim(), password: '', confirm: '' }
+  forgotMessage.value = ''
+  forgotOpen.value = true
+}
+
+function closeForgot() {
+  forgotOpen.value = false
+}
+
+// Sends the new password for an admin to approve. Nothing changes until an admin approves it.
+async function requestPasswordReset() {
+  forgotMessage.value = ''
+  forgotMessageType.value = 'error'
+
+  const mail = forgot.value.email.trim()
+
+  if (!mail) {
+    forgotMessage.value = 'Enter your email address.'
+    return
+  }
+
+  if (forgot.value.password.length < 8) {
+    forgotMessage.value = 'The new password must be at least 8 characters.'
+    return
+  }
+
+  if (forgot.value.password !== forgot.value.confirm) {
+    forgotMessage.value = 'The passwords do not match.'
+    return
+  }
+
+  forgotSending.value = true
+
+  try {
+    const { error } = await supabase.rpc('request_password_reset', {
+      p_email: mail,
+      p_new_password: forgot.value.password,
+    })
+
+    if (error) throw error
+
+    // The same answer is shown for every email, so nobody can find out which emails have an account
+    forgot.value = { email: '', password: '', confirm: '' }
+    forgotMessageType.value = 'success'
+    forgotMessage.value =
+      'Request sent. If this email has an account, an admin will review it. You can log in with the new password once it is approved.'
+  } catch (error: unknown) {
+    const text = (error as { message?: string })?.message ?? ''
+    forgotMessage.value = /function|schema cache|does not exist/i.test(text)
+      ? 'Password requests are not set up yet. Ask the admin to run password-requests.sql in Supabase.'
+      : text || 'Could not send the request.'
+  } finally {
+    forgotSending.value = false
+  }
 }
 
 async function login() {
@@ -584,6 +755,19 @@ label {
 
 .text-action {
   margin: 30px auto 0;
+}
+
+/* Create an Owner Account on the left, Forgot password on the right */
+.text-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 30px;
+}
+
+.text-actions .text-action {
+  margin: 0;
 }
 
 .back-link {

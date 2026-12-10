@@ -10,6 +10,78 @@
       </article>
     </div>
 
+    <article v-if="iAmAdmin" class="pw-panel">
+      <div class="pw-head">
+        <h2>Password requests</h2>
+        <span v-if="pendingRequests.length" class="pw-count">{{ pendingRequests.length }} waiting</span>
+        <button v-if="!pwCollapsed" type="button" class="pw-refresh" :disabled="pwLoading" @click="loadRequests">
+          <v-icon icon="mdi-refresh" size="18" /> {{ pwLoading ? 'Checking...' : 'Refresh' }}
+        </button>
+        <button
+          type="button"
+          :class="['pw-toggle', { alone: pwCollapsed }]"
+          :aria-expanded="!pwCollapsed"
+          :title="pwCollapsed ? 'Show password requests' : 'Minimize password requests'"
+          @click="togglePwPanel"
+        >
+          <v-icon :icon="pwCollapsed ? 'mdi-chevron-down' : 'mdi-chevron-up'" size="20" />
+          {{ pwCollapsed ? '' : '' }}
+        </button>
+      </div>
+
+      <template v-if="!pwCollapsed">
+
+      <p v-if="!pwReady" class="pw-error" role="alert">
+        One-time setup needed: run <strong>password-requests.sql</strong> in the Supabase SQL editor, then refresh this page.
+      </p>
+      <p v-else-if="pwError" class="pw-error" role="alert">{{ pwError }}</p>
+
+      <p v-if="pendingRequests.length" class="pw-help">
+        These people forgot their password and chose a new one. Before you approve, make sure it is really them (call or message them).
+        Approving lets them log in with the password they chose.
+      </p>
+      <p v-else-if="pwReady && !pwError" class="pw-none">No requests are waiting.</p>
+
+      <ul v-if="pendingRequests.length" class="pw-list">
+        <li v-for="request in pendingRequests" :key="request.id">
+          <div class="pw-who">
+            <b>{{ request.initial }}</b>
+            <div>
+              <strong>{{ request.name }}</strong>
+              <small>{{ request.email }} · <span class="cap">{{ request.role }}</span></small>
+              <small>Requested {{ request.when }}</small>
+            </div>
+          </div>
+          <div class="pw-actions">
+            <button type="button" class="pw-reject" :disabled="decidingId === request.id" @click="decideRequest(request, false)">
+              Don't approve
+            </button>
+            <button
+              type="button"
+              class="pw-approve"
+              :disabled="decidingId === request.id || request.userId === myId"
+              :title="request.userId === myId ? 'Another admin has to approve your own request' : ''"
+              @click="decideRequest(request, true)"
+            >
+              {{ decidingId === request.id ? 'Working...' : 'Approve' }}
+            </button>
+          </div>
+        </li>
+      </ul>
+
+      <div v-if="handledRequests.length" class="pw-handled">
+        <p class="section-label">Recently handled</p>
+        <ul>
+          <li v-for="request in handledRequests" :key="request.id">
+            <span>{{ request.name }}</span>
+            <span :class="['pw-status', request.status]">{{ request.status === 'approved' ? 'Approved' : 'Not approved' }}</span>
+            <small>{{ request.when }}</small>
+          </li>
+        </ul>
+      </div>
+          </template>
+    </article>
+
     <article class="customer-panel">
       <div class="panel-head">
         <h2>User List</h2>
@@ -798,19 +870,144 @@ async function sendChat() {
   }
 }
 
+/* ---------- forgot-password requests (admins approve them) ---------- */
+
+type PasswordRequest = {
+  id: string
+  userId: string
+  name: string
+  email: string
+  role: string
+  initial: string
+  status: string
+  when: string
+}
+
+const pwRequests = ref<PasswordRequest[]>([])
+const PW_COLLAPSED_KEY = 'tikboy:password-requests-collapsed'
+
+function readPwCollapsed() {
+  try {
+    return window.localStorage.getItem(PW_COLLAPSED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+const pwCollapsed = ref(readPwCollapsed())
+
+function togglePwPanel() {
+  pwCollapsed.value = !pwCollapsed.value
+  try {
+    window.localStorage.setItem(PW_COLLAPSED_KEY, String(pwCollapsed.value))
+  } catch {
+    // it still works without browser storage
+  }
+}
+
+const pwReady = ref(true)
+const pwLoading = ref(false)
+const pwError = ref('')
+const decidingId = ref('')
+let pwChannel: ReturnType<typeof supabase.channel> | null = null
+
+const pendingRequests = computed(() => pwRequests.value.filter((request) => request.status === 'pending'))
+const handledRequests = computed(() => pwRequests.value.filter((request) => request.status !== 'pending').slice(0, 5))
+
+function whenText(value: unknown) {
+  const date = new Date(String(value ?? ''))
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
+async function loadRequests() {
+  if (!iAmAdmin.value) return
+
+  pwLoading.value = true
+  pwError.value = ''
+
+  const { data, error } = await supabase
+    .from('password_requests')
+    .select('id, user_id, email, full_name, role, status, requested_at, decided_at')
+    .order('requested_at', { ascending: false })
+    .limit(30)
+
+  pwLoading.value = false
+
+  if (error) {
+    pwReady.value = !(error.code === '42P01' || error.code === 'PGRST205')
+    if (pwReady.value) {
+      console.warn('Could not load password requests:', error)
+      pwError.value = `Could not load the requests: ${error.message}`
+    }
+    return
+  }
+
+  pwReady.value = true
+  pwRequests.value = ((data || []) as Record<string, unknown>[]).map((row) => {
+    const name = String(row.full_name ?? '').trim() || String(row.email ?? '')
+    const status = String(row.status ?? 'pending')
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      name,
+      email: String(row.email ?? ''),
+      role: String(row.role ?? 'staff'),
+      initial: name.charAt(0).toUpperCase(),
+      status,
+      when: whenText(status === 'pending' ? row.requested_at : row.decided_at || row.requested_at),
+    }
+  })
+}
+
+async function decideRequest(request: PasswordRequest, approve: boolean) {
+  const question = approve
+    ? `Approve the new password for ${request.name}? They will be able to log in with it, and any device they are logged in on will be signed out.`
+    : `Don't approve the request from ${request.name}? Their password stays as it is.`
+  if (!confirm(question)) return
+
+  decidingId.value = request.id
+
+  try {
+    const { error } = await supabase.rpc('decide_password_request', { p_id: request.id, p_approve: approve })
+    if (error) throw error
+
+    emit('notice', approve ? `${request.name}'s new password was approved.` : `${request.name}'s request was not approved.`)
+    await loadRequests()
+  } catch (error: unknown) {
+    console.error('Password request failed:', error)
+    emit('notice', (error as { message?: string })?.message ?? 'Could not handle the request.')
+    await loadRequests()
+  } finally {
+    decidingId.value = ''
+  }
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   if (chatId.value) closeChat()
   else if (selectedId.value) closeDetails()
 }
 
-onMounted(() => {
-  loadMe()
+onMounted(async () => {
   loadCustomers()
   window.addEventListener('keydown', onKeydown)
+
+  await loadMe()
+  if (iAmAdmin.value) {
+    await loadRequests()
+    pwChannel = supabase
+      .channel('password-requests')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'password_requests' }, () => loadRequests())
+      .subscribe()
+  }
 })
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  if (pwChannel) supabase.removeChannel(pwChannel)
+})
 </script>
 
 <style scoped>
@@ -911,4 +1108,42 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .chat-send { display:inline-flex; align-items:center; justify-content:center; gap:8px; height:46px; border:0; border-radius:10px; background:#d42e40; color:#fff; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
 .chat-send:hover:not(:disabled) { background:#bd2636; }
 .chat-send:disabled { cursor:not-allowed; opacity:.5; }
+
+/* Password requests */
+.pw-panel { margin-bottom:30px; padding:28px 30px; border:1px solid #f4c3c9; border-radius:20px; background:#fff; box-shadow:0 2px 3px rgba(11,32,62,.05); }
+.pw-head { display:flex; align-items:center; gap:14px; }
+.pw-panel h2 { margin:0; padding:0; color:#071d3c; font-size:22px; }
+.pw-toggle { display:inline-flex; align-items:center; gap:4px; height:36px; padding:0 12px; border:1px solid #d0d9e4; border-radius:10px; background:#fff; color:#0a1830; font:inherit; font-size:14px; font-weight:700; cursor:pointer; }
+.pw-toggle:hover { background:#f2f4f7; }
+.pw-toggle.alone { margin-left:auto; }
+.pw-refresh { display:inline-flex; align-items:center; gap:6px; height:36px; margin-left:auto; padding:0 14px; border:1px solid #d0d9e4; border-radius:10px; background:#fff; color:#0a1830; font:inherit; font-size:14px; font-weight:700; cursor:pointer; }
+.pw-refresh:hover:not(:disabled) { background:#f2f4f7; }
+.pw-refresh:disabled { cursor:not-allowed; opacity:.6; }
+.pw-error { margin:10px 0 0; padding:10px 14px; border:1px solid #f4c3c9; border-radius:10px; background:#fff5f6; color:#9d1f2d; font-size:14px; }
+.pw-count { padding:4px 12px; border-radius:999px; background:#d42e40; color:#fff; font-size:13px; font-weight:700; }
+.pw-help { margin:10px 0 0; padding:12px 14px; border:1px solid #f4c3c9; border-radius:12px; background:#fff5f6; color:#7a1a26; font-size:14px; line-height:1.5; }
+.pw-none { margin:10px 0 0; color:#718096; font-size:14px; }
+.pw-list { margin:16px 0 0; padding:0; list-style:none; border:1px solid #e0e5ec; border-radius:14px; }
+.pw-list li { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; padding:16px 18px; }
+.pw-list li + li { border-top:1px solid #e8ecf1; }
+.pw-who { display:flex; align-items:center; gap:14px; min-width:0; }
+.pw-who > b { display:grid; flex:0 0 46px; width:46px; height:46px; place-items:center; border-radius:50%; background:#df3043; color:#fff; font-size:18px; }
+.pw-who strong,.pw-who small { display:block; overflow-wrap:anywhere; }
+.pw-who strong { color:#071d3c; font-size:17px; }
+.pw-who small { margin-top:2px; color:#64738a; font-size:13px; }
+.pw-who .cap { text-transform:capitalize; }
+.pw-actions { display:flex; gap:10px; }
+.pw-approve,.pw-reject { height:42px; padding:0 18px; border-radius:10px; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.pw-approve { border:0; background:#009a48; color:#fff; }
+.pw-approve:hover:not(:disabled) { background:#008a40; }
+.pw-reject { border:1px solid #e999a3; background:#fff; color:#d42e40; }
+.pw-reject:hover:not(:disabled) { background:#fff5f6; }
+.pw-approve:disabled,.pw-reject:disabled { cursor:not-allowed; opacity:.5; }
+.pw-handled { margin-top:18px; }
+.pw-handled ul { margin:0; padding:0; list-style:none; }
+.pw-handled li { display:flex; align-items:center; gap:12px; padding:6px 0; color:#2f496b; font-size:14px; }
+.pw-handled small { margin-left:auto; color:#64738a; }
+.pw-status { padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700; }
+.pw-status.approved { background:#d9fbe7; color:#009848; }
+.pw-status.rejected { background:#ffe3e3; color:#d92e40; }
 </style>
