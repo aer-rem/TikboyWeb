@@ -636,7 +636,6 @@ async function loadMe() {
 
 const baseRoles = [
   { value: 'customer', label: 'Customer' },
-  { value: 'employee', label: 'Employee' },
   { value: 'rider', label: 'Rider' },
   { value: 'admin', label: 'Admin' },
 ]

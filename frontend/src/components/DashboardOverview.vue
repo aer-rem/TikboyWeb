@@ -29,12 +29,12 @@
       </nav>
 
       <div class="sidebar-bottom">
-        <div class="target">
+        <button class="target" type="button" title="Monthly target" aria-label="Monthly target" @click="openTarget">
           <span>Monthly Target</span>
-          <strong>{{ formatCurrency(MONTHLY_TARGET) }}</strong>
+          <strong>{{ formatCurrency(monthlyTarget) }}</strong>
           <em>{{ monthlyTargetPercent }}%</em>
-          <div><i :style="{ width: `${monthlyTargetPercent}%` }" /></div>
-        </div>
+          <span class="target-track"><i :style="{ width: `${monthlyTargetPercent}%` }" /></span>
+        </button>
 
         <button class="logout" type="button" title="Log Out" aria-label="Log Out" @click="emit('logout')">
           <v-icon icon="mdi-logout" />
@@ -327,6 +327,94 @@
     <v-snackbar v-model="snackbar" color="#d1283a" location="top right">
       {{ notice }}
     </v-snackbar>
+
+    <!-- MONTHLY TARGET SLIDE-IN PANEL -->
+    <Teleport to="body">
+      <v-theme-provider theme="light">
+        <Transition name="tg-fade">
+          <div v-if="showTarget" class="tg-overlay" @click="closeTarget" />
+        </Transition>
+
+        <Transition name="tg-slide">
+          <aside v-if="showTarget" class="tg-drawer" role="dialog" aria-label="Monthly target">
+            <header class="tg-header">
+              <div>
+                <h3>Monthly Target</h3>
+                <p>{{ monthLabel(currentMonthKey) }}</p>
+              </div>
+              <button class="tg-close" type="button" aria-label="Close monthly target" @click="closeTarget">
+                <v-icon icon="mdi-close" />
+              </button>
+            </header>
+
+            <div class="tg-body">
+              <section class="tg-progress">
+                <p class="tg-label">This month so far</p>
+                <strong>{{ formatCurrency(monthRevenue) }}</strong>
+                <small>of {{ formatCurrency(monthlyTarget) }} · {{ monthlyTargetPercent }}% reached</small>
+                <span class="tg-track"><i :style="{ width: `${monthlyTargetPercent}%` }" /></span>
+                <small class="tg-note">Counts shipped and delivered orders placed this month.</small>
+              </section>
+
+              <form class="tg-form" @submit.prevent="saveTarget">
+                <label for="monthly-target-input" class="tg-label">Target for {{ monthLabel(currentMonthKey) }} (₱)</label>
+                <input
+                  id="monthly-target-input"
+                  v-model="targetDraft"
+                  type="number"
+                  min="1"
+                  step="1"
+                  inputmode="numeric"
+                  :disabled="savingTarget || !canEditTarget || !targetReady"
+                />
+                <p v-if="!targetReady" class="tg-warning" role="alert">
+                  One-time setup needed: run <strong>monthly-targets.sql</strong> in the Supabase SQL editor, then refresh this page.
+                </p>
+                <p v-else-if="!canEditTarget" class="tg-warning" role="alert">Only an admin can change the monthly target.</p>
+                <p v-if="targetError" class="tg-error" role="alert">{{ targetError }}</p>
+                <button class="tg-save" type="submit" :disabled="savingTarget || !canEditTarget || !targetReady">
+                  <v-icon icon="mdi-content-save-outline" size="18" /> {{ savingTarget ? 'Saving...' : 'Save target' }}
+                </button>
+                <small class="tg-note"></small>
+              </form>
+
+              <section class="tg-dd">
+                <button
+                  class="tg-dd-toggle"
+                  type="button"
+                  :aria-expanded="historyOpen"
+                  aria-controls="tg-history-list"
+                  @click="historyOpen = !historyOpen"
+                >
+                  <span>Previous targets <b v-if="targetHistory.length">{{ targetHistory.length }}</b></span>
+                  <v-icon :icon="historyOpen ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="22" />
+                </button>
+                <div v-if="historyOpen" id="tg-history-list" class="tg-dd-panel">
+                  <p v-if="!targetHistory.length" class="tg-empty">No earlier months yet. Each month's target is kept here.</p>
+                  <ul v-else class="tg-history">
+                    <li v-for="row in targetHistory" :key="row.month">
+                      <div class="tg-history-top">
+                        <strong>{{ monthLabel(row.month) }}</strong>
+                        <span :class="['tg-chip', { reached: row.percent >= 100 }]">{{ row.percent >= 100 ? 'Reached' : 'Not reached' }}</span>
+                      </div>
+                      <div class="tg-history-row">
+                        <span>Target {{ formatCurrency(row.target) }}</span>
+                        <span>Earned {{ formatCurrency(row.earned) }} · {{ row.percent }}%</span>
+                      </div>
+                      <span class="tg-track small"><i :style="{ width: `${Math.min(100, row.percent)}%` }" /></span>
+                    </li>
+                  </ul>
+                </div>
+              </section>
+            </div>
+
+            <footer class="tg-footer">
+              <button class="tg-cancel" type="button" @click="closeTarget">Close</button>
+            </footer>
+          </aside>
+        </Transition>
+      </v-theme-provider>
+    </Teleport>
   </div>
 </template>
 
@@ -397,7 +485,7 @@ type FeedItem = {
 
 const emit = defineEmits<{ logout: [] }>()
 
-const MONTHLY_TARGET = 300000
+const DEFAULT_TARGET = 300000 // used until a target is saved
 const COMPLETED_STATUSES = new Set(['shipped', 'delivered'])
 
 // Presentation preference only: existing dashboard data and navigation stay unchanged.
@@ -573,7 +661,148 @@ const completedOrders = computed(() => filteredOrders.value.filter((order) => is
 const totalRevenue = computed(() => completedOrders.value.reduce((sum, order) => sum + toNumber(order.total), 0))
 const totalOrders = computed(() => filteredOrders.value.length)
 const averageOrderValue = computed(() => completedOrders.value.length ? totalRevenue.value / completedOrders.value.length : 0)
-const monthlyTargetPercent = computed(() => Math.min(100, Math.round((totalRevenue.value / MONTHLY_TARGET) * 100)))
+
+/* ---------- monthly target (editable, with history) ---------- */
+
+type TargetRow = { month: string; target: number }
+
+const TARGETS_TABLE = 'monthly_targets'
+const targetRows = ref<TargetRow[]>([])
+const targetReady = ref(true)
+const canEditTarget = ref(false)
+const showTarget = ref(false)
+const historyOpen = ref(false)
+const targetDraft = ref('')
+const savingTarget = ref(false)
+const targetError = ref('')
+
+function monthKeyOf(value: string | null) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+}
+
+const currentMonthKey = computed(() => monthKeyOf(new Date().toISOString()))
+
+function monthLabel(key: string) {
+  const [year, month] = key.split('-').map(Number)
+  if (!year || !month) return key
+  return new Date(year, month - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+}
+
+// Shipped and delivered revenue for each month
+const revenueByMonth = computed(() => {
+  const totals = new Map<string, number>()
+  for (const order of orders.value) {
+    if (!isCompleted(order.status)) continue
+    const key = monthKeyOf(order.date_created)
+    if (key) totals.set(key, (totals.get(key) || 0) + toNumber(order.total))
+  }
+  return totals
+})
+
+// The target of a month: the one saved for it, else the latest one before it, else the default
+function targetFor(month: string) {
+  const exact = targetRows.value.find((row) => row.month === month)
+  if (exact) return exact.target
+  const earlier = targetRows.value.filter((row) => row.month < month).sort((a, b) => b.month.localeCompare(a.month))[0]
+  return earlier ? earlier.target : DEFAULT_TARGET
+}
+
+const monthlyTarget = computed(() => targetFor(currentMonthKey.value))
+const monthRevenue = computed(() => revenueByMonth.value.get(currentMonthKey.value) || 0)
+const monthlyTargetPercent = computed(() =>
+  monthlyTarget.value > 0 ? Math.min(100, Math.round((monthRevenue.value / monthlyTarget.value) * 100)) : 0,
+)
+
+// Months before this one, newest first, with what was earned in each
+const targetHistory = computed(() =>
+  targetRows.value
+    .filter((row) => row.month < currentMonthKey.value)
+    .sort((a, b) => b.month.localeCompare(a.month))
+    .map((row) => {
+      const earned = revenueByMonth.value.get(row.month) || 0
+      return { ...row, earned, percent: row.target > 0 ? Math.round((earned / row.target) * 100) : 0 }
+    }),
+)
+
+async function loadTargets() {
+  try {
+    const { data, error } = await supabase.from(TARGETS_TABLE).select('month, target').order('month', { ascending: false })
+    if (error) throw error
+
+    targetReady.value = true
+    targetRows.value = ((data || []) as { month: string; target: number | string }[])
+      .map((row) => ({ month: String(row.month), target: toNumber(row.target) }))
+      .filter((row) => row.month && row.target > 0)
+  } catch (error: unknown) {
+    const code = (error as { code?: string })?.code
+    if (code === '42P01' || code === 'PGRST205') targetReady.value = false
+    else console.warn('Could not load monthly targets:', error)
+  }
+
+  try {
+    const { data } = await supabase.auth.getUser()
+    if (!data.user) return
+    const { data: row } = await supabase.from('profiles').select('role').eq('id', data.user.id).maybeSingle()
+    const role = String((row as { role?: string | null } | null)?.role ?? '').trim().toLowerCase()
+    canEditTarget.value = ['admin', 'owner'].includes(role)
+    targetUserId = data.user.id
+  } catch {
+    canEditTarget.value = false
+  }
+}
+
+let targetUserId = ''
+
+function openTarget() {
+  targetDraft.value = String(monthlyTarget.value)
+  targetError.value = ''
+  historyOpen.value = false
+  showTarget.value = true
+}
+
+function closeTarget() {
+  if (!savingTarget.value) showTarget.value = false
+}
+
+async function saveTarget() {
+  targetError.value = ''
+  const value = Math.round(Number(targetDraft.value))
+
+  if (!Number.isFinite(value) || value < 1) {
+    targetError.value = 'Enter a target of at least ₱1.'
+    return
+  }
+
+  if (value > 1000000000) {
+    targetError.value = 'That target is too large.'
+    return
+  }
+
+  savingTarget.value = true
+
+  try {
+    const month = currentMonthKey.value
+    const { data, error } = await supabase
+      .from(TARGETS_TABLE)
+      .upsert({ month, target: value, updated_at: new Date().toISOString(), updated_by: targetUserId || null }, { onConflict: 'month' })
+      .select('month')
+
+    if (error) throw error
+    if (!data || !data.length) throw new Error('The target was not saved. Only an admin can change it.')
+
+    targetRows.value = [...targetRows.value.filter((row) => row.month !== month), { month, target: value }]
+    notify('Monthly target saved')
+    showTarget.value = false
+  } catch (error: unknown) {
+    console.error('Save monthly target failed:', error)
+    targetError.value = (error as { message?: string })?.message ?? 'Could not save the target.'
+  } finally {
+    savingTarget.value = false
+  }
+}
 
 const stats = computed(() => [
   { label: 'Completed Revenue', value: formatCurrency(totalRevenue.value), icon: 'mdi-cash-multiple', color: 'green', help: `${completedOrders.value.length} shipped or delivered orders` },
@@ -1328,6 +1557,7 @@ setYearRange()
 onMounted(async () => {
   await loadAlertPreference()
   await loadDashboard()
+  await loadTargets()
   await loadMessageAlerts()
   subscribeToNewOrders()
   subscribeToStockChanges()
@@ -1357,11 +1587,12 @@ nav button { position:relative; }
 nav button:hover,.logout:hover { background:#f4f6f9; }
 nav button.active { background:linear-gradient(135deg,#ea3b4b,#d8273a); box-shadow:0 10px 18px rgba(209,40,58,.2); color:#fff; }
 .sidebar-bottom { padding:18px; border-top:1px solid #eef0f3; background:#fff; }
-.target { position:relative; padding:15px; border-radius:15px; background:linear-gradient(135deg,#fff1f2,#fde5e8); color:#59677c; }
+.target { position:relative; display:block; cursor:pointer; width:100%; padding:15px; border:0; border-radius:15px; background:linear-gradient(135deg,#fff1f2,#fde5e8); color:#59677c; text-align:left; }
+.target:hover { box-shadow:0 6px 14px rgba(209,40,58,.14); }
 .target span,.target strong { display:block; }
 .target strong { margin-top:6px; color:#112746; font-size:17px; }
 .target em { position:absolute; top:42px; right:15px; color:#d1283a; font-style:normal; }
-.target div { height:8px; margin-top:12px; overflow:hidden; border-radius:10px; background:#dfe6ee; }
+.target .target-track { display:block; height:8px; margin-top:12px; overflow:hidden; border-radius:10px; background:#dfe6ee; }
 .target i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#db2b3e,#ee4b59); }
 .logout { margin-top:14px; }
 .content { min-width:0; flex:1; }
@@ -1592,4 +1823,56 @@ nav button.active .nav-badge { background:#fff; color:#d1283a; }
 .month-item:hover { background:#f2f4f7; }
 .month-item.active { background:#fff5f6; color:#d42e40; font-weight:700; }
 .month-trigger { display:flex; align-items:center; justify-content:space-between; text-align:left; }
+
+/* Monthly target panel */
+.tg-overlay { position:fixed; inset:0; z-index:1400; background:rgba(7,29,60,.35); }
+.tg-drawer { position:fixed; top:0; right:0; bottom:0; z-index:1500; display:flex; flex-direction:column; width:min(460px,100vw); max-height:100vh; max-height:100dvh; overflow:hidden; background:#fff; box-shadow:-12px 0 32px rgba(11,32,62,.18); }
+.tg-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:22px 24px; background:#d9323f; color:#fff; }
+.tg-header h3 { margin:0; font-size:22px; }
+.tg-header p { margin:4px 0 0; color:rgba(255,255,255,.88); font-size:14px; }
+.tg-close { display:grid; flex:0 0 36px; place-items:center; width:36px; height:36px; border:0; border-radius:50%; background:rgba(255,255,255,.18); color:#fff; }
+.tg-close:hover { background:rgba(255,255,255,.3); }
+.tg-body { display:flex; flex:1 1 auto; flex-direction:column; gap:22px; min-height:0; padding:24px; overflow-y:auto; overscroll-behavior:contain; }
+.tg-body > * { flex-shrink:0; }
+.tg-label { margin:0 0 8px; color:#62738d; font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+.tg-progress { padding:18px; border:1px solid #f4c3c9; border-radius:14px; background:#fff5f6; }
+.tg-progress strong { display:block; color:#071d3c; font-size:28px; }
+.tg-progress small { display:block; margin-top:4px; color:#4d637f; font-size:14px; }
+.tg-track { display:block; height:10px; margin-top:14px; overflow:hidden; border-radius:10px; background:#e8ecf1; }
+.tg-track.small { height:8px; margin-top:10px; }
+.tg-track i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,#db2b3e,#ee4b59); }
+.tg-note { display:block; margin-top:10px; color:#718096 !important; font-size:12px !important; }
+.tg-form { display:flex; flex-direction:column; }
+.tg-form .tg-label { text-transform:none; letter-spacing:0; font-size:15px; color:#183455; }
+.tg-form input { box-sizing:border-box; width:100%; height:48px; padding:0 16px; border:0; border-radius:10px; background:#f3f4f6; color:#0d2442; font:inherit; font-size:18px; font-weight:700; }
+.tg-form input:focus { outline:2px solid #d42e40; }
+.tg-form input:disabled { opacity:.6; }
+.tg-save { display:flex; align-items:center; justify-content:center; gap:10px; height:46px; margin-top:14px; border:0; border-radius:10px; background:#d42e40; color:#fff; font-size:15px; font-weight:700; }
+.tg-save:hover:not(:disabled) { background:#bd2636; }
+.tg-warning { margin:12px 0 0; padding:10px 14px; border:1px solid #f4c3c9; border-radius:10px; background:#fff5f6; color:#9d1f2d; font-size:14px; }
+.tg-error { margin:10px 0 0; color:#c42a39; font-size:14px; font-weight:500; }
+.tg-dd { border:1px solid #e0e5ec; border-radius:12px; background:#fff; overflow:hidden; }
+.tg-dd-toggle { display:flex; align-items:center; justify-content:space-between; width:100%; height:52px; padding:0 16px; border:0; background:#fff; color:#183455; font:inherit; font-size:15px; font-weight:700; cursor:pointer; }
+.tg-dd-toggle:hover { background:#fff5f6; }
+.tg-dd-toggle:focus-visible { outline:2px solid #d42e40; outline-offset:-2px; }
+.tg-dd-toggle b { display:inline-block; min-width:22px; margin-left:6px; padding:1px 7px; border-radius:999px; background:#fde5e8; color:#d1283a; font-size:12px; text-align:center; }
+.tg-dd-panel { padding:0 14px 14px; border-top:1px solid #e8ecf1; }
+.tg-dd-panel .tg-empty { padding-top:14px; }
+.tg-dd-panel .tg-history { margin-top:14px; max-height:min(340px,45vh); overflow-y:auto; overscroll-behavior:contain; }
+.tg-empty { margin:0; color:#718096; font-size:14px; }
+.tg-history { margin:0; padding:0; list-style:none; border:1px solid #e0e5ec; border-radius:12px; }
+.tg-history li { padding:14px; }
+.tg-history li + li { border-top:1px solid #e8ecf1; }
+.tg-history-top { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.tg-history-top strong { color:#071d3c; font-size:15px; }
+.tg-history-row { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-top:6px; color:#4d637f; font-size:13px; }
+.tg-chip { padding:3px 10px; border-radius:999px; background:#f1f3f6; color:#62738d; font-size:12px; font-weight:700; }
+.tg-chip.reached { background:#d9fbe7; color:#009848; }
+.tg-footer { flex:0 0 auto; padding:18px 24px; border-top:1px solid #e1e6ec; background:#fafbfc; }
+.tg-cancel { width:100%; height:48px; border:1px solid #d0d9e4; border-radius:10px; background:#fff; color:#0a1830; font-size:15px; font-weight:700; }
+.tg-cancel:hover { background:#f2f4f7; }
+.tg-slide-enter-active,.tg-slide-leave-active { transition:transform .28s ease; }
+.tg-slide-enter-from,.tg-slide-leave-to { transform:translateX(100%); }
+.tg-fade-enter-active,.tg-fade-leave-active { transition:opacity .28s ease; }
+.tg-fade-enter-from,.tg-fade-leave-to { opacity:0; }
 </style>
